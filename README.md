@@ -31,15 +31,15 @@ Guidance also switches itself off once you have landed and slowed down.
 - **Two scales with diamonds**, for centreline and glide slope. Fly toward the diamonds. They appear once you are roughly lined up.
 - **TGT speed** above your airspeed: landing speed for your current weight. It turns to the warning colour when you are more than 5% too slow. Not shown for pads.
 - **TGT sink rate** above your climb rate.
-- **Field, runway, distance and course**, with `LINE UP`, `GEAR UP` and `SHORT FIELD` when they apply.
+- **Field, runway, distance and course** (these follow your view when you look around), with `LINE UP`, `GEAR UP` and `SHORT FIELD` when they apply.
 
-With the gear down, weapon symbols are hidden to clear the view, unless you carry JATO or JAL rockets.
+The map and minimap mark the selected runway, with arrows along the approach showing which way you land. It works in any view and with either HUD.
 
 The game's own landing clearance keeps running, so it may announce a different runway from the one you picked.
 
 ## Settings
 
-Keys, pad glide slope, line-up distance and weapon hiding are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
+Keys, pad glide slope, line-up distance, the map and minimap markers, and whether the scales follow your view are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
 
 ## Build
 

@@ -23,14 +23,16 @@ namespace ShortFinal
         private static readonly FieldInfo LabelBucketField = Find(typeof(PhysicalAirbaseOverlay), "lastDistBucket");
         private static readonly FieldInfo DockField = Find(typeof(PhysicalHUDAppManager), "dockProgress");
         private static readonly FieldInfo SpeedField = Find(typeof(PhysicalSpeedGauge), "airspeedDisplay");
+        private static readonly FieldInfo OverspeedField = Find(typeof(PhysicalSpeedGauge), "overspeedDisplay");
         private static readonly FieldInfo AltitudeField = Find(typeof(PhysicalAltitudeGauge), "absAltDisplay");
         private static readonly FieldInfo ClimbField = Find(typeof(PhysicalClimbrateGauge), "climbRateDisplay");
         private static readonly FieldInfo IndexField = Find(typeof(PhysicalHUDCenter), "compassIndexRenderer");
-        private static readonly FieldInfo ReticleField = Find(typeof(CombatHUD), "weaponState");
-        private static readonly FieldInfo WeaponPanelField = Find(typeof(CombatHUD), "weaponStatus");
-        private static readonly FieldInfo FlaresField = Find(typeof(CombatHUD), "countermeasureBackground");
 
-        private static GameObject root;
+        private static GameObject root; // fixed to the aircraft's nose, like a real HUD
+        private static GameObject readouts; // rides on the altitude readout, so it follows the pilot's view with it
+        private static Transform frame; // which of the two is being drawn on
+        private static TextMeshPro overspeed;
+        private static float overspeedSeen = -1f;
         private static TextMeshPro style; // the altitude readout: everything takes its colour from here
         private static TextMeshPro info, speedRef, sinkRef;
         private static MeshRenderer lineSource, dotSource;
@@ -39,10 +41,6 @@ namespace ShortFinal
         private static float thickness, dotSize, unit, textHeight;
         private static int labelVersion = -1, textVersion = -1;
         private static bool layoutLogged;
-
-        private static readonly List<Renderer> hidden = new List<Renderer>();
-        private static Object hiddenReticle;
-        private static CanvasGroup hiddenPanel; // the flat weapon panel at the top right of the screen
 
         private static FieldInfo Find(System.Type type, string name)
         {
@@ -53,11 +51,11 @@ namespace ShortFinal
 
         internal static void Remove()
         {
-            ShowWeapons();
             if (root != null) Object.Destroy(root);
+            if (readouts != null) Object.Destroy(readouts);
             if (speedRef != null) Object.Destroy(speedRef.gameObject);
             if (sinkRef != null) Object.Destroy(sinkRef.gameObject);
-            root = null;
+            root = readouts = null;
             info = speedRef = sinkRef = null;
             lines.Clear();
             dots.Clear();
@@ -66,9 +64,9 @@ namespace ShortFinal
         private static void SetVisible(bool on)
         {
             if (root != null && root.activeSelf != on) root.SetActive(on);
+            if (readouts != null && readouts.activeSelf != on) readouts.SetActive(on);
             if (speedRef != null && speedRef.gameObject.activeSelf != on) speedRef.gameObject.SetActive(on);
             if (sinkRef != null && sinkRef.gameObject.activeSelf != on) sinkRef.gameObject.SetActive(on);
-            if (!on) ShowWeapons();
         }
 
         // Returns true when it has drawn the landing display in place of the game's own.
@@ -92,16 +90,17 @@ namespace ShortFinal
                 SetVisible(false);
                 return false;
             }
-            if ((root == null || info == null || speedRef == null || sinkRef == null) && !Build(overlay, hud)) return false;
+            if ((root == null || readouts == null || info == null || speedRef == null || sinkRef == null) && !Build(overlay, hud)) return false;
             SetVisible(true);
 
             linesUsed = dotsUsed = 0;
+            frame = root.transform;
+            // The overspeed warning flashes in the same spot, so stay clear until it has stopped.
+            if (overspeed != null && overspeed.enabled) overspeedSeen = Time.time;
+            speedRef.enabled = Time.time - overspeedSeen > 0.5f;
             DrawApproach(overlay, hud, cams.mainCamera, plane, t);
             for (int i = linesUsed; i < lines.Count; i++) lines[i].enabled = false;
             for (int i = dotsUsed; i < dots.Count; i++) dots[i].enabled = false;
-
-            if (Selector.HideWeaponInfo.Value && plane.gearDeployed && !CarriesRockets(plane)) HideWeapons();
-            else ShowWeapons();
             return true;
         }
 
@@ -162,8 +161,10 @@ namespace ShortFinal
             if (!lineUp)
             {
                 float high = pos.y - touch.y - rest - Guidance.PathHeight(along, angle); // positive = above the path
+                if (Selector.ScalesFollowView.Value) frame = readouts.transform;
                 DrawScales(toRunway ? -Guidance.Needle(right, along, 5f, 40f) : Mathf.Clamp(turn / 30f, -1f, 1f),
                     -Guidance.Needle(high, along, 1.5f, 12f));
+                frame = root.transform;
             }
 
             if (PhysicalHUDRoot.CanUpdateText || textVersion != Selector.Version)
@@ -296,6 +297,7 @@ namespace ShortFinal
         private static void Place(MeshRenderer m, Vector3 at, float degrees, float width, float height)
         {
             m.enabled = true;
+            if (m.transform.parent != frame) m.transform.SetParent(frame, false);
             m.transform.localPosition = at;
             m.transform.localRotation = Quaternion.Euler(0f, 0f, degrees);
             m.transform.localScale = new Vector3(width, height, 1f);
@@ -364,6 +366,7 @@ namespace ShortFinal
             Remove();
             TextMeshPro speed = (TextMeshPro)SpeedField.GetValue(speedGauge);
             TextMeshPro climb = (TextMeshPro)ClimbField.GetValue(climbGauge);
+            overspeed = (TextMeshPro)OverspeedField.GetValue(speedGauge);
             style = (TextMeshPro)AltitudeField.GetValue(altitudeGauge);
             lineSource = (MeshRenderer)LineField.GetValue(overlay);
             dotSource = (MeshRenderer)DotField.GetValue(overlay);
@@ -372,6 +375,11 @@ namespace ShortFinal
 
             root = new GameObject("ShortFinalHud");
             root.transform.SetParent(hud.HUDCenterController.transform, false);
+
+            // Same pose as root now; from here on the game moves it along with the altitude readout.
+            readouts = new GameObject("ShortFinalReadouts");
+            readouts.transform.SetParent(root.transform, false);
+            readouts.transform.SetParent(altitudeGauge.transform, true);
 
             // Everything is placed in half-widths of the compass tape (45 degrees of heading),
             // which gives the same spacing whatever the HUD scale.
@@ -385,13 +393,13 @@ namespace ShortFinal
             sinkRef = CopyText(climb, climb.transform.parent, "ShortFinalSink");
             Above(sinkRef, climb);
 
-            info = CopyText(style, root.transform, "ShortFinalInfo");
-            info.alignment = TextAlignmentOptions.TopLeft;
-            info.rectTransform.pivot = new Vector2(0f, 1f);
+            info = CopyText(style, readouts.transform, "ShortFinalInfo");
+            info.alignment = TextAlignmentOptions.BottomLeft;
+            info.rectTransform.pivot = new Vector2(0f, 0f);
             info.transform.localRotation = Quaternion.identity;
             info.transform.localScale = style.transform.lossyScale / rootScale;
             info.fontSize = style.fontSize * 0.85f;
-            info.transform.localPosition = new Vector3(-unit * 1.17f, -unit * 0.4f, 0f); // under the G readout
+            info.transform.localPosition = new Vector3(-unit * 1.17f, unit * 0.27f, 0f); // above the speed; the game shows countermeasures below
 
             LogLayout(apps);
             return true;
@@ -426,51 +434,6 @@ namespace ShortFinal
             copy.fontSize = readout.fontSize;
             copy.transform.localPosition = readout.transform.localPosition
                 + readout.transform.localRotation * Vector3.up * (LineHeight(readout) * readout.transform.localScale.y);
-        }
-
-        // JATO and JAL rockets are fired as a weapon, so they need the weapon display to land with.
-        private static bool CarriesRockets(Aircraft plane)
-        {
-            foreach (WeaponStation station in plane.weaponStations)
-                if (station != null && station.WeaponInfo != null && station.WeaponInfo.jato) return true;
-            return false;
-        }
-
-        // Uses forceRenderingOff, so the game's own show and hide logic carries on
-        // undisturbed underneath and nothing has to be remembered to restore it.
-        private static void HideWeapons()
-        {
-            CombatHUD combat = SceneSingleton<CombatHUD>.i;
-            Component reticle = combat != null ? ReticleField.GetValue(combat) as Component : null;
-            if ((hidden.Count > 0 || hiddenPanel != null) && hiddenReticle == reticle) return;
-            ShowWeapons();
-            hiddenReticle = reticle;
-            if (reticle != null) hidden.AddRange(reticle.GetComponentsInChildren<Renderer>(true));
-            PhysicalHUDAppManager apps = SceneSingleton<PhysicalHUDAppManager>.i;
-            if (apps != null && apps.Apps != null)
-                foreach (PhysicalHUDApp app in apps.Apps)
-                    if (app is PhysicalWeaponIndicator) hidden.AddRange(app.GetComponentsInChildren<Renderer>(true));
-            foreach (Renderer r in hidden) r.forceRenderingOff = true;
-
-            Component panel = combat != null ? WeaponPanelField.GetValue(combat) as Component : null;
-            GameObject flares = combat != null ? FlaresField.GetValue(combat) as GameObject : null;
-            // Keep the flare count: only fade the panel if it does not contain it.
-            if (panel != null && (flares == null || !flares.transform.IsChildOf(panel.transform)))
-            {
-                hiddenPanel = panel.GetComponent<CanvasGroup>();
-                if (hiddenPanel == null) hiddenPanel = panel.gameObject.AddComponent<CanvasGroup>();
-                hiddenPanel.alpha = 0f;
-            }
-        }
-
-        private static void ShowWeapons()
-        {
-            foreach (Renderer r in hidden)
-                if (r != null) r.forceRenderingOff = false;
-            hidden.Clear();
-            hiddenReticle = null;
-            if (hiddenPanel != null) hiddenPanel.alpha = 1f;
-            hiddenPanel = null;
         }
     }
 }

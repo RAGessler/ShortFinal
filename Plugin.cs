@@ -19,7 +19,7 @@ namespace ShortFinal
     public class Plugin : BaseUnityPlugin
     {
         public const string Id = "ragessler.shortfinal";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         private void Awake()
         {
@@ -29,7 +29,9 @@ namespace ShortFinal
             Selector.Off = Config.Bind("Keys", "Off", KeyCode.F10, "Turn guidance off.");
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
             Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are steered to line up.");
-            Selector.HideWeaponInfo = Config.Bind("Display", "HideWeaponInfo", true, "Hide weapon symbols while landing with the gear down. Never hidden with JATO or JAL rockets aboard.");
+            Selector.ScalesFollowView = Config.Bind("Display", "ScalesFollowView", false, "Centreline and glide slope scales follow your view like the speed and altitude readouts. Off keeps them fixed to the nose, like a real HUD.");
+            Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
+            Selector.ShowOnMinimap = Config.Bind("Display", "ShowOnMinimap", true, "The same on the minimap, without the text.");
 
             try
             {
@@ -90,7 +92,7 @@ namespace ShortFinal
         internal static ManualLogSource Log;
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
-        internal static ConfigEntry<bool> HideWeaponInfo;
+        internal static ConfigEntry<bool> ScalesFollowView, ShowOnMap, ShowOnMinimap;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -98,6 +100,7 @@ namespace ShortFinal
         private static readonly List<Target> targets = new List<Target>();
         private static int index;
         private static bool airborne;
+        private static bool mapFailed;
 
         internal static Target Current
         {
@@ -121,6 +124,7 @@ namespace ShortFinal
             airborne = false;
             Version++;
             LandingHud.Remove();
+            MapMark.Remove();
         }
 
         private static void Say(string message)
@@ -153,6 +157,22 @@ namespace ShortFinal
             {
                 Vector3 ground = t.Runway != null ? t.Runway.GetVelocity() : t.Pad.GetVelocity();
                 if ((Plane.rb.linearVelocity - ground).magnitude < (t.Runway != null ? 15f : 2f)) Clear();
+            }
+        }
+
+        // Runs whatever the camera view or HUD style, as the map is shared by all of them.
+        private void LateUpdate()
+        {
+            if (mapFailed) return;
+            try
+            {
+                MapMark.Draw(Plane, Current);
+            }
+            catch (Exception ex)
+            {
+                Log.LogError("Map marker stopped: " + ex);
+                mapFailed = true;
+                MapMark.Remove();
             }
         }
 
