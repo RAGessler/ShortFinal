@@ -1,0 +1,4 @@
+# Build output. The released DLL goes on the GitHub release page, not in the repository.
+*.dll
+*.exe
+*.pdb
