@@ -9,17 +9,17 @@ using HarmonyLib;
 using NuclearOption.PhysicalHUD;
 using UnityEngine;
 
-[assembly: AssemblyTitle("Approach Guide")]
-[assembly: AssemblyVersion(ApproachGuide.Plugin.Version)]
-[assembly: AssemblyFileVersion(ApproachGuide.Plugin.Version)]
+[assembly: AssemblyTitle("Short Final")]
+[assembly: AssemblyVersion(ShortFinal.Plugin.Version)]
+[assembly: AssemblyFileVersion(ShortFinal.Plugin.Version)]
 
-namespace ApproachGuide
+namespace ShortFinal
 {
-    [BepInPlugin(Id, "Approach Guide", Version)]
+    [BepInPlugin(Id, "Short Final", Version)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Id = "ragessler.approachguide";
-        public const string Version = "0.2.2";
+        public const string Id = "ragessler.shortfinal";
+        public const string Version = "1.0.0";
 
         private void Awake()
         {
@@ -44,11 +44,11 @@ namespace ApproachGuide
             }
 
             // Own hidden object, so a scene change cannot remove the key handling.
-            GameObject go = new GameObject("ApproachGuide");
+            GameObject go = new GameObject("ShortFinal");
             go.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(go);
             go.AddComponent<Selector>();
-            Logger.LogInfo("Approach Guide loaded");
+            Logger.LogInfo("Short Final loaded");
         }
     }
 

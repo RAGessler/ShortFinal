@@ -1,6 +1,6 @@
-# Approach Guide
+# Short Final - ILS Landing HUD
 
-A landing HUD for Nuclear Option. Pick any friendly airfield and get a heading to fly, a centreline and a glide slope, including for VTOL aircraft and for short strips where the game gives you no landing guidance.
+An ILS-style landing HUD for Nuclear Option. Pick any friendly airfield and get a heading to fly, a centreline and a glide slope, including for VTOL aircraft and for short strips where the game gives you no landing guidance.
 
 It only gives guidance. It does not fly the aircraft.
 
@@ -11,7 +11,7 @@ It only gives guidance. It does not fly the aircraft.
 
 ## Install
 
-Put `ApproachGuide.dll` in `BepInEx/plugins/ApproachGuide/`.
+Put `ShortFinal.dll` in `BepInEx/plugins/ShortFinal/`.
 
 ## Keys
 
@@ -39,7 +39,7 @@ The game's own landing clearance keeps running, so it may announce a different r
 
 ## Settings
 
-Keys, pad glide slope, line-up distance and weapon hiding are in `BepInEx/config/ragessler.approachguide.cfg`, created the first time the mod runs.
+Keys, pad glide slope, line-up distance and weapon hiding are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
 
 ## Build
 
@@ -49,7 +49,7 @@ On Windows, with the game and BepInEx installed:
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Pass `-Game "D:\path\to\Nuclear Option"` if the game is not in the default Steam folder. No SDK is needed. The script runs the tests, checks that the private game fields the mod uses still exist, and builds `ApproachGuide.dll`.
+Pass `-Game "D:\path\to\Nuclear Option"` if the game is not in the default Steam folder. No SDK is needed. The script runs the tests, checks that the private game fields the mod uses still exist, and builds `ShortFinal.dll`.
 
 ## AI assistance
 

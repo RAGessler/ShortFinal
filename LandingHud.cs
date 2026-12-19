@@ -7,7 +7,7 @@ using NuclearOption.UIStyleSystem;
 using TMPro;
 using UnityEngine;
 
-namespace ApproachGuide
+namespace ShortFinal
 {
     // Landing symbology for the 3D cockpit HUD, made from copies of the game's own
     // HUD lines, dots and text so it shares their material, glow, font and colour.
@@ -319,7 +319,7 @@ namespace ApproachGuide
         // Built under an inactive parent so those scripts never start.
         private static T Copy<T>(T source, Transform parent) where T : Component
         {
-            GameObject bench = new GameObject("ApproachGuideBench");
+            GameObject bench = new GameObject("ShortFinalBench");
             bench.SetActive(false);
             T copy = Object.Instantiate(source.gameObject, bench.transform, false).GetComponent<T>();
             foreach (MonoBehaviour script in copy.GetComponents<MonoBehaviour>())
@@ -370,7 +370,7 @@ namespace ApproachGuide
             thickness = (float)ThicknessField.GetValue(overlay);
             dotSize = ((Vector2)DotSizeField.GetValue(overlay)).x;
 
-            root = new GameObject("ApproachGuideHud");
+            root = new GameObject("ShortFinalHud");
             root.transform.SetParent(hud.HUDCenterController.transform, false);
 
             // Everything is placed in half-widths of the compass tape (45 degrees of heading),
@@ -380,12 +380,12 @@ namespace ApproachGuide
             float rootScale = root.transform.lossyScale.y;
             textHeight = LineHeight(style) * style.transform.lossyScale.y / rootScale;
 
-            speedRef = CopyText(speed, speed.transform.parent, "ApproachGuideRef");
+            speedRef = CopyText(speed, speed.transform.parent, "ShortFinalRef");
             Above(speedRef, speed);
-            sinkRef = CopyText(climb, climb.transform.parent, "ApproachGuideSink");
+            sinkRef = CopyText(climb, climb.transform.parent, "ShortFinalSink");
             Above(sinkRef, climb);
 
-            info = CopyText(style, root.transform, "ApproachGuideInfo");
+            info = CopyText(style, root.transform, "ShortFinalInfo");
             info.alignment = TextAlignmentOptions.TopLeft;
             info.rectTransform.pivot = new Vector2(0f, 1f);
             info.transform.localRotation = Quaternion.identity;

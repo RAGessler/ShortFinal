@@ -1,6 +1,6 @@
 using System;
 
-namespace ApproachGuide
+namespace ShortFinal
 {
     // Pure geometry, no Unity types, so it can be tested outside the game.
     // Frame: along = metres still to fly to the touchdown point (negative once past it),
