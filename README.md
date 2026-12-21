@@ -4,6 +4,10 @@ An ILS-style landing HUD for Nuclear Option. Pick any friendly airfield and get 
 
 It only gives guidance. It does not fly the aircraft.
 
+![Approach to Tyrzo Airbase in cloud, with the landing guidance circled in red](images/hud.jpg)
+
+*Lining up in cloud. The guidance is circled in red.*
+
 ## Requirements
 
 - Nuclear Option with BepInEx 5
@@ -33,7 +37,13 @@ Guidance also switches itself off once you have landed and slowed down.
 - **TGT sink rate** above your climb rate.
 - **Field, runway, distance and course** (these follow your view when you look around), with `LINE UP`, `GEAR UP` and `SHORT FIELD` when they apply.
 
+![Looking out of the side window, with the airfield details and target readouts still in view](images/look-around.jpg)
+
+*The airfield details and target readouts follow your view when you look around.*
+
 The map and minimap mark the selected runway, with arrows along the approach showing which way you land. It works in any view and with either HUD.
+
+![The map with the selected runway and approach arrows circled in red](images/map.jpg)
 
 The game's own landing clearance keeps running, so it may announce a different runway from the one you picked.
 
