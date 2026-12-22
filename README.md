@@ -4,9 +4,9 @@ An ILS-style landing HUD for Nuclear Option. Pick any friendly airfield and get 
 
 It only gives guidance. It does not fly the aircraft.
 
-![Approach to Tyrzo Airbase in cloud, with the landing guidance circled in red](images/hud.jpg)
+![A C-75 on final to Opal Airport, with the runway outlined and both diamonds centred](images/hud.jpg)
 
-*Lining up in cloud. The guidance is circled in red.*
+*On final to Opal Airport, on the centreline and the glide slope.*
 
 ## Requirements
 
@@ -26,30 +26,56 @@ Put `ShortFinal.dll` in `BepInEx/plugins/ShortFinal/`.
 | F7 | Next runway direction or landing pad at that field |
 | F10 | Guidance off |
 
+Or open the full-size map and click a runway near the end you want to land over, a landing pad, or a friendly ship. Friendly runways are outlined, fainter where they are short for your aircraft, and the one under the cursor shows its name. Pads can only be clicked in aircraft that land vertically. Set `ClickOnMap` to `false` to turn this off.
+
 Guidance also switches itself off once you have landed and slowed down.
 
 ## What it shows
 
 - **Compass marker:** the heading to fly to line up.
-- **Runway outline and glide slope line**, for runways and VTOL pads.
-- **Two scales with diamonds**, for centreline and glide slope. Fly toward the diamonds. They appear once you are roughly lined up.
-- **TGT speed** above your airspeed: landing speed for your current weight. It turns to the warning colour when you are more than 5% too slow. Not shown for pads.
-- **TGT sink rate** above your climb rate.
-- **Field, runway, distance and course** (these follow your view when you look around), with `LINE UP`, `GEAR UP` and `SHORT FIELD` when they apply.
+- **Runway or pad outline**, around where you are going to land.
+- **Lead circle**, on final: keep the flight path marker on it. It takes the place of the game's own, whose circle closes in on you near the runway and asks for ever sharper corrections. This one agrees with the scales and leads you through the flare too. Set `ShowLeadCircle` to `false` to hide it.
+- **Two scales with diamonds**, for centreline and glide slope. Fly toward the diamonds. They appear on final, within 10 km of a runway or 4 km of a pad, and stay on until you land, go around or turn away. Lower the landing gear to bring them up earlier. They stay hidden during `LINE UP`.
+- **`FLARE`:** on land runways, in aircraft that don't land vertically, the word appears in the centre of the HUD a second before it is time to flare. The glide slope scale then loses its dots and its diamond shows your sink rate instead: up means you are sinking too fast, so ease the nose up toward it. Below the centre means you are floating.
+- **TGT speed** above your airspeed: 1.6 times landing speed for your current weight while you are far out, easing down to landing speed for the last kilometre. It turns to the warning colour when you are more than 5% below landing speed itself. Not shown for pads. All the TGT figures wait until you are within 20 km, or on the traffic pattern.
+- **Arresting wire warnings**, on ships: `NO ARREST WIRES`, or `NO TAILHOOK` when the ship has them but your loadout has no hook. Nothing is shown when you have both, or in aircraft that land vertically.
+- **TGT sink rate** above your climb rate, once there is a slope to come down. On a runway it eases off over the last metres as a cue to flare: follow it down to about 1.5 m/s. This matters most in heavy aircraft, whose gear can break if you hold the approach sink rate to the ground.
+- **TGT altitude** directly above your altitude, until you are on the glide path: 1,500 ft above the field until the glide path comes down to meet you, or lower while you are being steered to line up. It does not allow for hills on the way. Your climb rate moves up a line to make room.
+- **Field, runway, course and distance**, to the right of the compass, with `LINE UP` and `SHORT FIELD` when they apply.
 
-![Looking out of the side window, with the airfield details and target readouts still in view](images/look-around.jpg)
+The target readouts follow your view when you look around.
 
-*The airfield details and target readouts follow your view when you look around.*
+![The flare: the word FLARE appears, then the diamond and the lead circle guide the nose up until touchdown](images/flare.gif)
 
-The map and minimap mark the selected runway, with arrows along the approach showing which way you land. It works in any view and with either HUD.
+*Flaring a loaded C-75: the diamond and the lead circle show how much to ease the nose up.*
 
-![The map with the selected runway and approach arrows circled in red](images/map.jpg)
+The landing display stays off on the ground and through the take-off, even with a field selected.
+
+The map and minimap outline the selected runway, with its number at the landing end and a dashed approach line marked every kilometre or nautical mile. Arrows show which way you land. Zoomed out, the marks thin out to keep it readable. It works in any view and with either HUD.
+
+![The map with the selected runway outlined and the approach line leading to it](images/map.jpg)
 
 The game's own landing clearance keeps running, so it may announce a different runway from the one you picked.
 
+## With NO Map Overhaul
+
+If [NO Map Overhaul](https://github.com/baanish/NO-Map-Overhaul) is installed, the two work together:
+
+- **One target runway.** Click a runway end with its Runway tool to get guidance there. F6 and F7 move its target too. Clearing either one clears both, including when NO Map Overhaul resets its target after you rearm, refuel or respawn.
+- **Its Runway tool in place of ours.** This mod's own outlines and map clicks are off while the two are linked.
+- **One set of drawings.** Its map lines, runway label and runway numbers replace this mod's. Landing pads, and runways it does not list, keep this mod's marker.
+- **Guidance round the pattern.** The compass marker follows the way in it draws, then downwind, base and final, using your Flip and Slot choices. The HUD names the leg and shows the altitude to fly, from joining the pattern onwards. On crosswind, downwind and base, with the landing gear down, the scales show how far you are from the leg and its height.
+- **A clear view on final.** Its pattern leaves the cockpit view once you are lined up within 10 km. The map keeps it. To hide the lines between its turn points the rest of the time too, set `HidePatternLines` to `true`. The points and their labels stay.
+
+A carrier's Orbit is not followed: with it on you get the usual guidance.
+
+Heights are measured from the runway. NO Map Overhaul 0.7.6 measures from the ground below you, so its cockpit pattern can sit higher or lower than the scales over hills.
+
+Tested against the code of 0.7.6. If a later version changes too much, the log says so and the two mods work separately. To turn this off, set `Link` to `false` in the settings file and restart.
+
 ## Settings
 
-Keys, pad glide slope, line-up distance, the map and minimap markers, and whether the scales follow your view are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
+Keys, pad glide slope, line-up distance, the map and minimap markers, clicking on the map, the lead circle, whether the scales follow your view, and the NO Map Overhaul link are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
 
 ## Build
 
@@ -68,3 +94,5 @@ This mod was written with substantial AI assistance (Claude).
 ## License
 
 [MIT](LICENSE). Not affiliated with Shockfront Studios.
+
+The pattern's shape and the choice of way in follow NO Map Overhaul (MIT, (c) 2026 Aanish Bhirud).

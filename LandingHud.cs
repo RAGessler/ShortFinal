@@ -34,13 +34,33 @@ namespace ShortFinal
         private static TextMeshPro overspeed;
         private static float overspeedSeen = -1f;
         private static TextMeshPro style; // the altitude readout: everything takes its colour from here
-        private static TextMeshPro info, speedRef, sinkRef;
+        private static TextMeshPro info, speedRef, sinkRef, altitudeRef, flareCue;
+        private static TMP_Text climbText; // the game's own
+        private static Vector3 climbHome;
         private static MeshRenderer lineSource, dotSource;
         private static readonly List<MeshRenderer> lines = new List<MeshRenderer>(), dots = new List<MeshRenderer>();
         private static int linesUsed, dotsUsed;
         private static float thickness, dotSize, unit, textHeight;
         private static int labelVersion = -1, textVersion = -1;
         private static bool layoutLogged;
+
+        // Lined up on final, with the landing display showing the way down.
+        internal static bool Established { get; private set; }
+
+        // We are drawing, and it is too early for a glide path line, whoever would like to draw it.
+        internal static bool HideGlidePath { get; private set; }
+
+        private const float GlidePathRange = 10000f; // about 600 m up the slope
+        private const float PadRange = 4000f;        // pads have no final, so this stands in for it
+        private const float Relevant = 20000f;       // further out the targets are only clutter
+        private static Aircraft flown;
+        private static bool flying;                  // properly under way, not parked, rolling or just lifting off
+        private static float lastUp, liftOff = -1f;
+        private static bool onFinal; // the scales are on for final, and stay on through a wobble
+        private static int finalVersion = -1;
+        private static int flare; // Guidance.FlareStage
+        private static float turnHeld, turnShown, turnRate; // compass marker: true turn, and as drawn
+        private static int turnVersion = -1;
 
         private static FieldInfo Find(System.Type type, string name)
         {
@@ -55,8 +75,11 @@ namespace ShortFinal
             if (readouts != null) Object.Destroy(readouts);
             if (speedRef != null) Object.Destroy(speedRef.gameObject);
             if (sinkRef != null) Object.Destroy(sinkRef.gameObject);
+            if (altitudeRef != null) Object.Destroy(altitudeRef.gameObject);
+            ShowAltitude("");
             root = readouts = null;
-            info = speedRef = sinkRef = null;
+            info = speedRef = sinkRef = altitudeRef = flareCue = null;
+            climbText = null;
             lines.Clear();
             dots.Clear();
         }
@@ -67,11 +90,38 @@ namespace ShortFinal
             if (readouts != null && readouts.activeSelf != on) readouts.SetActive(on);
             if (speedRef != null && speedRef.gameObject.activeSelf != on) speedRef.gameObject.SetActive(on);
             if (sinkRef != null && sinkRef.gameObject.activeSelf != on) sinkRef.gameObject.SetActive(on);
+            if (!on) ShowAltitude("");
+        }
+
+        // Nobody taxiing or taking off wants a landing display. It comes on once the take-off is over.
+        private static void TrackFlight(Aircraft plane)
+        {
+            if (plane == null) return;
+            if (plane != flown)
+            {
+                flown = plane;
+                flying = plane.radarAlt > 150f; // spawned in the air
+                lastUp = Time.time;
+                liftOff = -1f;
+            }
+            if (plane.radarAlt >= 1f)
+            {
+                lastUp = Time.time;
+                if (liftOff < 0f) liftOff = Time.time;
+            }
+            else if (Time.time - lastUp > 1f) // not for a bounce
+            {
+                flying = false;
+                liftOff = -1f;
+            }
+            if (!flying && liftOff >= 0f && (plane.radarAlt > 150f || (plane.radarAlt > 30f && !plane.gearDeployed) || Time.time - liftOff > 20f))
+                flying = true;
         }
 
         // Returns true when it has drawn the landing display in place of the game's own.
         internal static bool Draw(PhysicalAirbaseOverlay overlay)
         {
+            Established = HideGlidePath = false;
             if (labelVersion != Selector.Version)
             {
                 labelVersion = Selector.Version;
@@ -80,20 +130,23 @@ namespace ShortFinal
 
             Target t = Selector.Current;
             Aircraft plane = Selector.Plane;
+            TrackFlight(plane);
             CameraStateManager cams = SceneSingleton<CameraStateManager>.i;
             PhysicalHUDRoot hud = SceneSingleton<PhysicalHUDRoot>.i;
             HUDModeManager mode = SceneSingleton<HUDModeManager>.i;
-            if (t == null || !t.Alive || plane == null || plane.disabled || plane.rb == null
+            if (t == null || !t.Alive || plane == null || !flying || plane.disabled || plane.rb == null
                 || cams == null || cams.mainCamera == null || hud == null || mode == null || !mode.IsPhysical3D
                 || CameraStateManager.cameraMode != CameraMode.cockpit || cams.followingUnit != plane)
             {
                 SetVisible(false);
+                HideGlidePath = t != null && plane != null && !flying; // nor the game's line during take-off
                 return false;
             }
-            if ((root == null || readouts == null || info == null || speedRef == null || sinkRef == null) && !Build(overlay, hud)) return false;
+            if ((root == null || readouts == null || info == null || speedRef == null || sinkRef == null || altitudeRef == null || flareCue == null) && !Build(overlay, hud)) return false;
             SetVisible(true);
 
             linesUsed = dotsUsed = 0;
+            flareCue.enabled = false;
             frame = root.transform;
             // The overspeed warning flashes in the same spot, so stay clear until it has stopped.
             if (overspeed != null && overspeed.enabled) overspeedSeen = Time.time;
@@ -114,6 +167,8 @@ namespace ShortFinal
             Vector3 touch, inbound; // touchdown point, level unit vector flown on final
             float angle, course, along, right = 0f, steer;
             bool lineUp = false;
+            Circuit pattern = null; // set while following NO Map Overhaul's traffic pattern
+            float heading = Guidance.Bearing(plane.transform.forward.x, plane.transform.forward.z);
             if (toRunway)
             {
                 Airbase.Runway.RunwayUsage use = new Airbase.Runway.RunwayUsage(t.Runway, t.Reverse);
@@ -126,16 +181,26 @@ namespace ShortFinal
                 Vector3 rel = pos - touch;
                 along = -Vector3.Dot(rel, inbound);
                 right = Vector3.Dot(rel, Vector3.Cross(Vector3.up, inbound));
-                lineUp = Guidance.NeedsFix(along, right);
-                if (lineUp)
+                pattern = MapLink.Pattern(t, Vector3.Dot(touch - use.GetStart().position, inbound));
+                lineUp = pattern == null && Guidance.NeedsFix(along, right);
+                if (pattern != null)
+                {
+                    pattern.Fly(along, right, Guidance.Turn(course, heading), new Vector2(velocity.x, velocity.z).magnitude);
+                    steer = Guidance.Wrap360(course + pattern.Steer);
+                }
+                else if (lineUp)
                 {
                     Vector3 fix = touch - inbound * Mathf.Max(500f, Selector.FixDistance.Value) - pos;
                     steer = Guidance.Bearing(fix.x, fix.z);
                 }
                 else steer = Guidance.InterceptHeading(course, along, right);
 
+                // Close to the centreline and facing the runway, near enough for the slope to matter.
+                Established = !lineUp && (pattern == null || pattern.Leg == Leg.Final) && along < GlidePathRange && along > -t.Runway.Length
+                    && Mathf.Abs(right) < Mathf.Max(150f, along * 0.18f) && Mathf.Abs(Guidance.Turn(course, heading)) < 60f;
+                HideGlidePath = true; // DrawLead does it better
                 overlay.DrawRunwayBorders(cam, use);
-                overlay.DrawGlideslope(cam, plane, use);
+                overlay.HideGlideslope();
             }
             else
             {
@@ -149,75 +214,175 @@ namespace ShortFinal
 
                 overlay.HideRunwayBorders();
                 overlay.HideGlideslope();
-                DrawPad(hud, cam, t.Pad, touch, inbound, along, angle, rest);
+                DrawPad(hud, cam, t.Pad, touch);
             }
-            float distance = new Vector2(touch.x - pos.x, touch.z - pos.z).magnitude;
-            overlay.DrawAirbaseLabel(cam, touch, t.Name + " ", distance);
-
-            float heading = Guidance.Bearing(plane.transform.forward.x, plane.transform.forward.z);
-            float turn = Guidance.Turn(heading, steer);
-            DrawSteering(hud, turn);
-
-            if (!lineUp)
+            if (finalVersion != Selector.Version)
             {
-                float high = pos.y - touch.y - rest - Guidance.PathHeight(along, angle); // positive = above the path
+                finalVersion = Selector.Version;
+                onFinal = false;
+                flare = 0;
+            }
+            if (!toRunway) onFinal = along < PadRange;
+            else if (Established) onFinal = true;
+            else if (lineUp || (pattern != null && pattern.Leg != Leg.Final) || Mathf.Abs(Guidance.Turn(course, heading)) > 90f) onFinal = false;
+            bool scales = onFinal || plane.gearDeployed; // lowering the gear brings them up early
+            float distance = new Vector2(touch.x - pos.x, touch.z - pos.z).magnitude;
+            if (MapLink.DrawsLabel(plane)) overlay.HideAirbaseLabel();
+            else overlay.DrawAirbaseLabel(cam, touch, t.Name + " ", distance);
+
+            float turn = Guidance.Turn(heading, steer);
+            if (turnVersion != Selector.Version)
+            {
+                turnVersion = Selector.Version;
+                turnHeld = turn;
+                turnShown = Mathf.Clamp(turn, -45f, 45f);
+                turnRate = 0f;
+            }
+            turnHeld = Guidance.HoldSide(turn, turnHeld);
+            // SmoothDamp can divide by zero while the game is paused.
+            if (Time.deltaTime > 0f) turnShown = Mathf.SmoothDamp(turnShown, Mathf.Clamp(turnHeld, -45f, 45f), ref turnRate, 0.25f);
+            DrawSteering(hud, turnShown);
+
+            float above = pos.y - touch.y - rest;
+            float path = new Vector2(velocity.x, velocity.z).magnitude * Mathf.Tan(angle * Mathf.Deg2Rad); // sink rate down the slope
+            flare = Flares(plane, t) && !lineUp && (pattern == null || pattern.Leg == Leg.Final) ? Guidance.FlareStage(flare, path, above, along, angle) : 0;
+            if (pattern != null && pattern.Leg != Leg.Final)
+            {
+                if (pattern.OnPattern && scales)
+                {
+                    if (Selector.ScalesFollowView.Value) frame = readouts.transform;
+                    DrawScales(-Mathf.Clamp(pattern.Cross / 500f, -1f, 1f), -Mathf.Clamp((above - pattern.Height) / 100f, -1f, 1f));
+                    frame = root.transform;
+                }
+            }
+            else if (!lineUp && scales)
+            {
+                float high = above - (pattern != null ? Guidance.PathHeight(along, angle) : Guidance.ApproachHeight(along, angle)); // positive = above the path
                 if (Selector.ScalesFollowView.Value) frame = readouts.transform;
+                // The slope runs into the ground, so for the flare its diamond shows the sink rate instead.
                 DrawScales(toRunway ? -Guidance.Needle(right, along, 5f, 40f) : Mathf.Clamp(turn / 30f, -1f, 1f),
-                    -Guidance.Needle(high, along, 1.5f, 12f));
+                    flare == 2 ? Guidance.FlareNeedle(path, above, -velocity.y) : -Guidance.Needle(high, along, 1.5f, 12f),
+                    flare, plane.radarAlt < 0.3f);
                 frame = root.transform;
             }
+
+            if (Selector.ShowLead.Value && plane.radarAlt >= 0.3f && (toRunway ? Established || flare == 2 : onFinal))
+                DrawLead(hud, cam, t, touch, inbound, velocity, along, right, above, angle, path, pattern == null);
 
             if (PhysicalHUDRoot.CanUpdateText || textVersion != Selector.Version)
             {
                 textVersion = Selector.Version;
-                WriteText(plane, t, lineUp, distance, course, velocity, angle);
+                WriteText(plane, t, lineUp, pattern, pattern != null ? pattern.Remaining : lineUp ? float.MaxValue : along, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle);
             }
         }
 
-        private static void WriteText(Aircraft plane, Target t, bool lineUp, float distance, float course, Vector3 velocity, float angle)
+        private static void WriteText(Aircraft plane, Target t, bool lineUp, Circuit pattern, float remaining, float ground, float above, float along, float distance, float course, Vector3 velocity, float angle)
         {
             AircraftParameters p = plane.GetAircraftParameters();
             string warn = "<color=#" + ColorUtility.ToHtmlStringRGB(ThemeManager.Active.ColorTheme.Warning) + ">";
-            bool shortField = t.Runway != null && !p.verticalLanding && t.Runway.Length < p.takeoffDistance;
+            string deck = Deck(plane, t);
+            // Ships say what is wrong with their wires instead, and a hook makes any runway with wires long enough.
+            bool shortField = t.Runway != null && !p.verticalLanding && t.Runway.Length < p.takeoffDistance
+                && deck == null && !(t.Runway.Arrestor && plane.weaponManager.HasTailHook());
             int crs = Mathf.RoundToInt(course) % 360;
 
             StringBuilder s = new StringBuilder();
             s.Append(Selector.FieldName).Append('\n').Append(t.Name);
+            s.Append("  CRS ").Append((crs == 0 ? 360 : crs).ToString("000"));
             s.Append('\n').Append(UnitConverter.DistanceReading(distance));
-            s.Append("\nCRS ").Append((crs == 0 ? 360 : crs).ToString("000"));
-            if (!plane.gearDeployed) s.Append('\n').Append(warn).Append("GEAR UP</color>"); // the game shows its own icon when down
             if (shortField) s.Append('\n').Append(warn).Append("SHORT FIELD</color>");
+            if (!string.IsNullOrEmpty(deck)) s.Append('\n').Append(warn).Append(deck).Append("</color>");
             if (lineUp) s.Append("\nLINE UP");
+            if (pattern != null) s.Append('\n').Append(LegName(pattern.Leg));
             info.text = s.ToString();
+
+            bool near = distance < Relevant || (pattern != null && pattern.OnPattern);
+            // Until final, where the glide slope scale takes over. Reads like the altitude display, so the two can be matched.
+            // Without a pattern: down to the line-up point's height, or level until the glide path.
+            bool level = pattern == null && !lineUp && Guidance.PathHeight(along, angle) > Guidance.LevelHeight;
+            float height = lineUp ? Guidance.ApproachHeight(Mathf.Max(500f, Selector.FixDistance.Value), angle)
+                : pattern != null ? (pattern.Leg != Leg.Final ? pattern.Height : -1f)
+                : level || !onFinal ? Guidance.ApproachHeight(along, angle) : -1f;
+            ShowAltitude(height < 0f || !near ? "" : "TGT " + UnitConverter.AltitudeReading(ground + height));
 
             float speed = t.Runway == null ? 0f : Guidance.LandingSpeed(p.landingSpeed, p.shortLandingSpeed, p.verticalLanding,
                 plane.GetMass(), plane.definition.aircraftInfo.maxWeight);
-            bool slow = plane.radarAlt > 1f && plane.speed < speed * 0.95f;
-            speedRef.text = speed > 0f ? (slow ? warn : "<color=#" + ColorUtility.ToHtmlStringRGB(style.color) + ">")
+            bool slow = plane.radarAlt > 1f && plane.speed < speed * 0.95f; // for landing, wherever we are
+            if (speed > 0f)
+            {
+                // Faster further out. Vectored aircraft come round the pattern on the wing and slow down on final.
+                float wing = Mathf.Max(speed, Guidance.LandingSpeed(p.landingSpeed, 0f, false, plane.GetMass(), plane.definition.aircraftInfo.maxWeight));
+                float early = (Guidance.SpeedFactor(remaining) - 1f) / 0.6f;
+                speed = Mathf.Lerp(speed, wing * 1.6f, early);
+            }
+            speedRef.text = speed > 0f && near ? (slow ? warn : "<color=#" + ColorUtility.ToHtmlStringRGB(style.color) + ">")
                 + "TGT " + UnitConverter.SpeedReading(speed) + "</color>" : "";
 
             float sink = new Vector2(velocity.x, velocity.z).magnitude * Mathf.Tan(angle * Mathf.Deg2Rad);
-            sinkRef.text = lineUp ? "" : "TGT " + UnitConverter.ClimbRateReading(-sink);
+            if (Flares(plane, t)) sink = Guidance.FlareSink(sink, above);
+            // Only while there is a slope to come down.
+            bool descend = pattern == null ? !lineUp && !level : pattern.Leg == Leg.Final || (pattern.OnPattern && pattern.Descending);
+            sinkRef.text = !near || !descend ? "" : "TGT " + UnitConverter.ClimbRateReading(-sink);
 
-            info.color = speedRef.color = sinkRef.color = style.color;
+            info.color = speedRef.color = sinkRef.color = altitudeRef.color = style.color;
+        }
+
+        // Directly above the altitude, where the game has its climb rate: that moves up a line for as long as we need the space.
+        private static void ShowAltitude(string text)
+        {
+            if (altitudeRef != null) altitudeRef.text = text;
+            if (climbText == null) return;
+            climbText.transform.localPosition = climbHome + (text == "" ? Vector3.zero : LineUp(climbText));
+            if (sinkRef != null) Above(sinkRef, climbText);
+        }
+
+        // Not onto a ship, where the touchdown point matters more, nor in aircraft that settle on their engines.
+        private static bool Flares(Aircraft plane, Target t)
+        {
+            return t.Runway != null && !(t.Runway.airbase != null && t.Runway.airbase.AttachedAirbase) && !plane.GetAircraftParameters().verticalLanding;
+        }
+
+        // What is missing to stop on a ship's deck: empty when nothing is, null on land and for pads. The tailhook is part of the loadout.
+        internal static string Deck(Aircraft plane, Target t)
+        {
+            if (t.Runway == null || t.Runway.airbase == null || !t.Runway.airbase.AttachedAirbase) return null;
+            if (plane.GetAircraftParameters().verticalLanding) return "";
+            if (!t.Runway.Arrestor) return "NO ARREST WIRES";
+            return plane.weaponManager.HasTailHook() ? "" : "NO TAILHOOK";
+        }
+
+        private static string LegName(Leg leg)
+        {
+            switch (leg)
+            {
+                case Leg.Entry: return "JOIN PATTERN";
+                case Leg.StraightIn: return "STRAIGHT IN";
+                default: return leg.ToString().ToUpperInvariant();
+            }
         }
 
         // Centreline scale under the nose, glide slope scale beside the altitude.
         // Both diamonds show where the path is: fly toward them.
-        private static void DrawScales(float lateral, float vertical)
+        private static void DrawScales(float lateral, float vertical, int flare = 0, bool down = false)
         {
             float half = unit * 0.36f, tick = textHeight * 0.35f;
             // Below the pitch ladder, and in the gap between the ladder and the altitude readouts.
             Vector3 across = new Vector3(0f, -unit * 0.68f, 0f), side = new Vector3(unit * 0.79f, 0f, 0f);
             Line(across - Vector3.up * tick, across + Vector3.up * tick);
-            Line(side - Vector3.right * tick, side + Vector3.right * tick);
             for (int i = -2; i <= 2; i++)
             {
                 if (i == 0) continue;
                 Dot(across + Vector3.right * (half * 0.5f * i), dotSize * 0.4f);
-                Dot(side + Vector3.up * (half * 0.5f * i), dotSize * 0.4f);
+                if (flare < 2) Dot(side + Vector3.up * (half * 0.5f * i), dotSize * 0.4f);
             }
             Diamond(across + Vector3.right * (half * lateral));
+            if (flare == 2 && down) return; // on the wheels, nothing left to show
+            Line(side - Vector3.right * tick, side + Vector3.right * tick);
+            if (flare > 0)
+            {
+                flareCue.enabled = true;
+                flareCue.color = ThemeManager.Active.ColorTheme.Warning;
+            }
             Diamond(side + Vector3.up * (half * vertical));
         }
 
@@ -242,8 +407,7 @@ namespace ShortFinal
         }
 
         // The game has no pad guidance, so draw a matching outline and glide path.
-        private static void DrawPad(PhysicalHUDRoot hud, Camera cam, Airbase.VerticalLandingPoint pad, Vector3 touch,
-            Vector3 inbound, float along, float angle, float rest)
+        private static void DrawPad(PhysicalHUDRoot hud, Camera cam, Airbase.VerticalLandingPoint pad, Vector3 touch)
         {
             float half = Mathf.Max(4f, pad.size * 0.5f);
             Vector3 f = pad.point.forward * half, r = pad.point.right * half;
@@ -251,11 +415,26 @@ namespace ShortFinal
             WorldLine(hud, cam, touch + f + r, touch - f + r);
             WorldLine(hud, cam, touch - f + r, touch - f - r);
             WorldLine(hud, cam, touch - f - r, touch + f - r);
+        }
 
-            float d = along * 0.9f;
-            Vector3 aim = touch - inbound * d + Vector3.up * (Guidance.PathHeight(d, angle) + rest);
-            Vector3 a;
-            if (d > 5f && WorldLine(hud, cam, touch, aim) && Project(hud, cam, aim, out a)) Dot(a, dotSize);
+        // The circle to keep the flight path marker on. The marker shows which way we are moving, so this is a direction
+        // from the pilot's eye rather than a point in the sky; the line ties it to the touchdown point.
+        private static void DrawLead(PhysicalHUDRoot hud, Camera cam, Target t, Vector3 touch, Vector3 inbound, Vector3 velocity,
+            float along, float right, float above, float angle, float path, bool level)
+        {
+            float speed = new Vector2(velocity.x, velocity.z).magnitude;
+            if (speed < 15f) return; // hovering, the marker points anywhere
+            float lead = Guidance.LeadDistance(along, speed);
+            if (t.Runway == null) lead = Mathf.Min(lead, along); // a pad is somewhere to stop
+            if (lead < 5f) return;
+            float slope = flare == 2 ? -Guidance.FlareSink(path, above) / speed : Guidance.LeadSlope(along, above, lead, angle, level);
+            Vector3 way = inbound * lead - Vector3.Cross(Vector3.up, inbound) * right + Vector3.up * (slope * lead);
+            way += (t.Runway != null ? t.Runway.GetVelocity() : t.Pad.GetVelocity()) * (lead / speed); // a ship sails on meanwhile
+
+            Vector3 circle, ground;
+            if (!Project(hud, cam, cam.transform.position + way.normalized * 1000f, out circle)) return;
+            Dot(circle, dotSize);
+            if (flare < 2 && Project(hud, cam, touch, out ground)) Line(ground, circle);
         }
 
         private static bool Project(PhysicalHUDRoot hud, Camera cam, Vector3 world, out Vector3 local)
@@ -392,14 +571,34 @@ namespace ShortFinal
             Above(speedRef, speed);
             sinkRef = CopyText(climb, climb.transform.parent, "ShortFinalSink");
             Above(sinkRef, climb);
+            altitudeRef = CopyText(style, style.transform.parent, "ShortFinalAltitude");
+            Above(altitudeRef, style);
+            climbText = climb;
+            climbHome = climb.transform.localPosition;
 
-            info = CopyText(style, readouts.transform, "ShortFinalInfo");
-            info.alignment = TextAlignmentOptions.BottomLeft;
-            info.rectTransform.pivot = new Vector2(0f, 0f);
+            info = CopyText(style, root.transform, "ShortFinalInfo");
+            info.alignment = TextAlignmentOptions.TopLeft;
+            info.rectTransform.pivot = new Vector2(0f, 1f);
             info.transform.localRotation = Quaternion.identity;
             info.transform.localScale = style.transform.lossyScale / rootScale;
             info.fontSize = style.fontSize * 0.85f;
-            info.transform.localPosition = new Vector3(-unit * 1.17f, unit * 0.27f, 0f); // above the speed; the game shows countermeasures below
+            // To the right of the compass, top edges level, or below the clock the game can show there.
+            Vector3 middle = Local(tape.transform.TransformPoint(tape.localBounds.center)), top = Local(tape.transform.TransformPoint(tape.localBounds.max));
+            float y = Mathf.Max(top.y, middle.y) + textHeight * 0.8f;
+            if (PlayerSettings.hudTime > 0) y = Mathf.Min(y, unit * 1.22f);
+            info.transform.localPosition = new Vector3(middle.x + unit * 1.08f, y, 0f);
+            Selector.Log.LogDebug("Compass " + middle.ToString("F2") + " to " + top.ToString("F2"));
+
+            flareCue = CopyText(style, root.transform, "ShortFinalFlare");
+            flareCue.alignment = TextAlignmentOptions.Center;
+            flareCue.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            flareCue.transform.localRotation = Quaternion.identity;
+            flareCue.transform.localScale = info.transform.localScale;
+            // Just above the nose symbol: in the pitch ladder's gap, near the runway and the lead circle, and clear of the
+            // reverse thrust display that comes up beside the altitude.
+            flareCue.transform.localPosition = new Vector3(0f, unit * 0.25f, 0f);
+            flareCue.text = "FLARE";
+            flareCue.enabled = false;
 
             LogLayout(apps);
             return true;
@@ -422,6 +621,11 @@ namespace ShortFinal
             Selector.Log.LogInfo(s.ToString());
         }
 
+        private static Vector3 LineUp(TMP_Text t)
+        {
+            return t.transform.localRotation * Vector3.up * (LineHeight(t) * t.transform.localScale.y);
+        }
+
         // 3D text is a tenth of a unit high per point of font size.
         private static float LineHeight(TMP_Text t)
         {
@@ -432,8 +636,7 @@ namespace ShortFinal
         private static void Above(TMP_Text copy, TMP_Text readout)
         {
             copy.fontSize = readout.fontSize;
-            copy.transform.localPosition = readout.transform.localPosition
-                + readout.transform.localRotation * Vector3.up * (LineHeight(readout) * readout.transform.localScale.y);
+            copy.transform.localPosition = readout.transform.localPosition + LineUp(readout);
         }
     }
 }

@@ -4,7 +4,7 @@ Set-Location $PSScriptRoot
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $managed = "$Game\NuclearOption_Data\Managed"
 
-& $csc /nologo /out:Tests.exe Guidance.cs Tests.cs
+& $csc /nologo /out:Tests.exe Guidance.cs Circuit.cs Tests.cs
 if ($LASTEXITCODE) { throw "test build failed" }
 & .\Tests.exe
 if ($LASTEXITCODE) { throw "tests failed" }
@@ -21,9 +21,9 @@ foreach ($m in [regex]::Matches($source, 'Find\(typeof\((\w+)\), "(\w+)"\)')) {
 }
 
 $refs = @("$Game\BepInEx\core\BepInEx.dll", "$Game\BepInEx\core\0Harmony.dll")
-foreach ($n in "mscorlib", "netstandard", "System", "System.Core", "Assembly-CSharp", "Mirage", "UnityEngine", "UnityEngine.CoreModule", "UnityEngine.IMGUIModule", "UnityEngine.TextRenderingModule", "UnityEngine.PhysicsModule", "UnityEngine.UI", "UnityEngine.UIModule", "Unity.TextMeshPro") {
+foreach ($n in "mscorlib", "netstandard", "System", "System.Core", "Assembly-CSharp", "Mirage", "UnityEngine", "UnityEngine.CoreModule", "UnityEngine.IMGUIModule", "UnityEngine.InputLegacyModule", "UnityEngine.TextRenderingModule", "UnityEngine.PhysicsModule", "UnityEngine.UI", "UnityEngine.UIModule", "UnityEngine.UIElementsModule", "Unity.TextMeshPro") {
     $refs += "$managed\$n.dll"
 }
-& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Plugin.cs LandingHud.cs MapMark.cs
+& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Circuit.cs Plugin.cs LandingHud.cs MapMark.cs MapPick.cs MapLink.cs
 if ($LASTEXITCODE) { throw "mod build failed" }
 Write-Output "built ShortFinal.dll"

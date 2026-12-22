@@ -26,6 +26,65 @@ namespace ShortFinal
             return d > 180f ? d - 360f : d;
         }
 
+        // Near a half turn either way round is as good, so keep to the side already shown instead of flipping.
+        public static float HoldSide(float turn, float last)
+        {
+            if (Math.Abs(turn) < 120f || Math.Abs(last) < 60f || turn * last > 0f) return turn;
+            return turn > 0f ? turn - 360f : turn + 360f;
+        }
+
+        // How much faster than touchdown speed to fly this far out: 1.6 times on downwind, about 1.25 at the
+        // turn onto final, and touchdown speed for the last kilometre.
+        public static float SpeedFactor(float remaining)
+        {
+            return 1f + 0.6f * Math.Max(0f, Math.Min(1f, (remaining - 1000f) / 9000f));
+        }
+
+        public const float LevelHeight = 457.2f; // 1500 ft, as in the traffic pattern
+
+        // Height to fly without a traffic pattern: level until the glide path comes down to meet you.
+        public static float ApproachHeight(float along, float glideDeg)
+        {
+            return Math.Min(LevelHeight, PathHeight(along, glideDeg));
+        }
+
+        // Metres or any other unit from a point to a line between two others.
+        public static float ToLine(float px, float py, float ax, float ay, float bx, float by)
+        {
+            float dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy;
+            float k = length > 0f ? Math.Max(0f, Math.Min(1f, ((px - ax) * dx + (py - ay) * dy) / length)) : 0f;
+            dx = ax + dx * k - px;
+            dy = ay + dy * k - py;
+            return (float)Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        // Sink rate to fly this high above the touchdown point: down the path, then easing off over the runway.
+        // At a heavy transport's landing speed the path alone comes down hard enough to break its gear.
+        // The ease is a straight line over the last 2.5 seconds' worth of height, so the pull is gentle and not all at the start.
+        public static float FlareSink(float path, float height)
+        {
+            if (path <= SoftSink) return path;
+            return SoftSink + (path - SoftSink) * Math.Max(0f, Math.Min(1f, height / (FlareTime * path)));
+        }
+
+        private const float SoftSink = 1.5f, FlareTime = 2.5f;
+
+        // 0 before the flare, 1 for the second before it, 2 in it. Takes the last answer so a wobble doesn't switch it back.
+        // Low but still well short of the runway is no flare: there the glide slope has to go on saying so.
+        public static int FlareStage(int was, float path, float height, float along, float glideDeg)
+        {
+            float start = FlareTime * path;
+            if (path <= SoftSink || PathHeight(along, glideDeg) > start * 2f) return 0;
+            if (height <= start * (was == 2 ? 1.5f : 1f)) return 2;
+            return height <= start * (was > 0 ? 1.5f : 1f) + path ? 1 : 0;
+        }
+
+        // Where to put the flare diamond, -1 to 1: up when sinking too fast, so up means pull.
+        public static float FlareNeedle(float path, float height, float sink)
+        {
+            return Math.Max(-1f, Math.Min(1f, (sink - FlareSink(path, height)) / Math.Max(1f, path * 0.5f)));
+        }
+
         public static float PathHeight(float along, float glideDeg)
         {
             return Math.Max(0f, along) * (float)Math.Tan(glideDeg * Math.PI / 180.0);
@@ -54,6 +113,22 @@ namespace ShortFinal
         {
             double load = maxMass > 0f && mass > 0f ? mass / maxMass : 1.0;
             return vertical ? vectored * (float)(load * load) : normal * (float)Math.Sqrt(load);
+        }
+
+        // How far ahead the lead circle looks. The game's looks a tenth of the way, which close in is no time at all
+        // and has you chasing it; five seconds is what a tenth comes to a few kilometres out.
+        public static float LeadDistance(float along, float speed)
+        {
+            return Math.Max(Math.Abs(along) * 0.1f, speed * 5f);
+        }
+
+        // Climb per metre flown that brings you to the path that far ahead: the same path as the scales, carried on
+        // beyond the touchdown point so that the circle doesn't close in on you.
+        public static float LeadSlope(float along, float above, float lead, float glideDeg, bool level)
+        {
+            float then = (along - lead) * (float)Math.Tan(glideDeg * Math.PI / 180.0);
+            if (level) then = Math.Min(LevelHeight, then);
+            return (then - above) / lead;
         }
 
         // Needle position in -1..1 for an angular error, with a minimum width in metres

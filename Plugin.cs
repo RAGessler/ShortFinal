@@ -16,10 +16,11 @@ using UnityEngine;
 namespace ShortFinal
 {
     [BepInPlugin(Id, "Short Final", Version)]
+    [BepInDependency(MapLink.Id, BepInDependency.DependencyFlags.SoftDependency)] // only so that it loads first
     public class Plugin : BaseUnityPlugin
     {
         public const string Id = "ragessler.shortfinal";
-        public const string Version = "1.0.1";
+        public const string Version = "1.1.0";
 
         private void Awake()
         {
@@ -30,20 +31,26 @@ namespace ShortFinal
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
             Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are steered to line up.");
             Selector.ScalesFollowView = Config.Bind("Display", "ScalesFollowView", false, "Centreline and glide slope scales follow your view like the speed and altitude readouts. Off keeps them fixed to the nose, like a real HUD.");
+            Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", true, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
             Selector.ShowOnMinimap = Config.Bind("Display", "ShowOnMinimap", true, "The same on the minimap, without the text.");
+            Selector.ClickOnMap = Config.Bind("Display", "ClickOnMap", true, "Outline friendly runways and pads on the full-size map and click one to land there. NO Map Overhaul's Runway tool does this instead when linked.");
+            Selector.LinkMap = Config.Bind("NO Map Overhaul", "Link", true, "With NO Map Overhaul installed: share one target runway, use its map drawings and runway label, and guide round its traffic pattern. Takes effect after a restart.");
+            Selector.HideLines = Config.Bind("NO Map Overhaul", "HidePatternLines", false, "Hide the lines NO Map Overhaul draws in the cockpit view between its approach and turn points. The points, their labels and the map stay. Needs Link.");
 
+            Harmony harmony = new Harmony(Id);
             try
             {
                 // Fails here, once, if a game update moved something this mod relies on.
                 RuntimeHelpers.RunClassConstructor(typeof(LandingHud).TypeHandle);
-                new Harmony(Id).PatchAll(typeof(OverlayPatch));
+                harmony.PatchAll(typeof(OverlayPatch));
             }
             catch (Exception ex)
             {
                 Logger.LogError("Not compatible with this game version, staying off: " + ex);
                 return;
             }
+            MapLink.Start(harmony);
 
             // Own hidden object, so a scene change cannot remove the key handling.
             GameObject go = new GameObject("ShortFinal");
@@ -71,6 +78,13 @@ namespace ShortFinal
                 return true;
             }
         }
+
+        // After every other mod's: NO Map Overhaul moves the same line to the next turn of its pattern.
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(PhysicalAirbaseOverlay __instance)
+        {
+            if (LandingHud.HideGlidePath) __instance.HideGlideslope();
+        }
     }
 
     internal class Target
@@ -92,7 +106,7 @@ namespace ShortFinal
         internal static ManualLogSource Log;
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
-        internal static ConfigEntry<bool> ScalesFollowView, ShowOnMap, ShowOnMinimap;
+        internal static ConfigEntry<bool> ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, HideLines, ClickOnMap, ShowLead;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -125,6 +139,33 @@ namespace ShortFinal
             Version++;
             LandingHud.Remove();
             MapMark.Remove();
+            MapLink.Release();
+        }
+
+        // A runway clicked on NO Map Overhaul's map. False if there is nobody to guide or nothing to guide to.
+        internal static bool SelectFromMap(Airbase.Runway r, bool reverse)
+        {
+            return Plane != null && r != null && r.airbase != null && Select(r.airbase, t => t.Runway == r && t.Reverse == reverse);
+        }
+
+        internal static bool Select(Airbase field, Predicate<Target> match)
+        {
+            List<Target> found = TargetsFor(field, Plane.transform.position);
+            int i = found.FindIndex(match);
+            if (i < 0) return false;
+            Field = field;
+            targets.Clear();
+            targets.AddRange(found);
+            index = i;
+            Announce();
+            return true;
+        }
+
+        internal static void ClearFromMap()
+        {
+            if (Field == null) return;
+            Clear();
+            Say("Landing guidance off");
         }
 
         private static void Say(string message)
@@ -142,6 +183,7 @@ namespace ShortFinal
                 Plane = now;
                 Clear(); // new or lost aircraft: drop the old selection
             }
+            MapLink.Update();
             if (Plane == null || ReferenceEquals(Field, null)) return;
 
             Target t = Current;
@@ -166,6 +208,7 @@ namespace ShortFinal
             if (mapFailed) return;
             try
             {
+                MapPick.Update(Plane);
                 MapMark.Draw(Plane, Current);
             }
             catch (Exception ex)
@@ -205,8 +248,10 @@ namespace ShortFinal
         private static void Announce()
         {
             Version++;
+            MapLink.Push(Current);
             HUDModeManager mode = SceneSingleton<HUDModeManager>.i;
-            Say("Approach: " + FieldName + ", " + Current.Name
+            string deck = LandingHud.Deck(Plane, Current);
+            Say("Approach: " + FieldName + ", " + Current.Name + (!string.IsNullOrEmpty(deck) ? ", " + deck.ToLowerInvariant() : "")
                 + (mode != null && !mode.IsPhysical3D ? " (needs the 3D HUD)" : ""));
         }
 
@@ -214,12 +259,9 @@ namespace ShortFinal
         // and VTOL filters are deliberately not applied.
         private static void SelectField(int step)
         {
-            FactionHQ hq = Plane.NetworkHQ;
-            if (hq == null) { Say("No faction, no airfields"); return; }
+            if (Plane.NetworkHQ == null) { Say("No faction, no airfields"); return; }
             Vector3 here = Plane.transform.position;
-            List<Airbase> fields = new List<Airbase>();
-            foreach (Airbase a in hq.GetAirbases())
-                if (a != null && !a.disabled && a.center != null && TargetsFor(a, here).Count > 0) fields.Add(a);
+            List<Airbase> fields = Fields();
             if (fields.Count == 0) { Say("No friendly airfield found"); return; }
             fields.Sort((a, b) => (a.center.position - here).sqrMagnitude.CompareTo((b.center.position - here).sqrMagnitude));
 
@@ -232,8 +274,17 @@ namespace ShortFinal
             Announce();
         }
 
+        internal static List<Airbase> Fields()
+        {
+            List<Airbase> fields = new List<Airbase>();
+            if (Plane == null || Plane.NetworkHQ == null) return fields;
+            foreach (Airbase a in Plane.NetworkHQ.GetAirbases())
+                if (a != null && !a.disabled && a.center != null && TargetsFor(a, Plane.transform.position).Count > 0) fields.Add(a);
+            return fields;
+        }
+
         // Runways first, the direction needing the least turning to line up first, then pads.
-        private static List<Target> TargetsFor(Airbase a, Vector3 here)
+        internal static List<Target> TargetsFor(Airbase a, Vector3 here)
         {
             List<Target> list = new List<Target>();
             if (a.runways != null)
@@ -264,7 +315,8 @@ namespace ShortFinal
             Target t = new Target();
             t.Runway = r;
             t.Reverse = reverse;
-            t.Name = r.GetName(reverse).Replace("Runway ", "RWY ");
+            string number = MapLink.Number(r, reverse);
+            t.Name = number != null ? "RWY " + number : r.GetName(reverse).Replace("Runway ", "RWY ");
             return t;
         }
 
