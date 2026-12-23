@@ -24,6 +24,7 @@ Put `ShortFinal.dll` in `BepInEx/plugins/ShortFinal/`.
 | F6 | Next airfield, nearest first |
 | Shift+F6 | Previous airfield |
 | F7 | Next runway direction or landing pad at that field. Helicopters start with the pads, everything else with the runways |
+| Shift+F7 | Next approach style: relaxed, normal, aggressive or combat |
 | F10 | Guidance off |
 
 Or open the full-size map and click a runway near the end you want to land over, a landing pad, or a friendly ship. Friendly runways are outlined, fainter where they are short for your aircraft, and the one under the cursor shows its name. Pads can only be clicked in aircraft that land vertically. Set `ClickOnMap` to `false` to turn this off.
@@ -32,17 +33,17 @@ Guidance also switches itself off once you have landed and slowed down.
 
 ## What it shows
 
-- **Compass marker:** the heading to fly to line up. It leads you round turns your aircraft can make at its weight and speed, so a loaded transport is sent wider and lined up further out than a light jet. Fighters turn hard and join final about 2.5 km out, others from 4 km; set `Style` to `Relaxed` for gentle turns and a long final in everything. Close in, that can mean flying away from the runway first.
+- **Compass marker:** the heading to fly to line up. It leads you round turns your aircraft can make at its weight and speed, so a loaded transport is sent wider and lined up further out than a light jet. It looks for a way round or over hills that leaves room to come down after them. How hard you turn and how far out you join final depend on the [approach style](#approach-styles). Close in, that can mean flying away from the runway first.
 - **Runway or pad outline**, around where you are going to land.
 - **Lead circle**, on final: keep the flight path marker on it. It takes the place of the game's own, whose circle closes in on you near the runway and asks for ever sharper corrections. This one agrees with the scales and leads you through the flare too. Set `ShowLeadCircle` to `false` to hide it.
 - **Two scales with diamonds**, for centreline and glide slope. Fly toward the diamonds. They appear on final, within 10 km of a runway or 4 km of a pad, and stay on until you land, go around or turn away. Lower the landing gear to bring them up earlier. They stay hidden during `LINE UP`.
 - **`FLARE`:** on land runways, in aircraft that don't land vertically, the word appears in the centre of the HUD a second before it is time to flare. The glide slope scale then loses its dots and its diamond shows your sink rate instead: up means you are sinking too fast, so ease the nose up toward it. Below the centre means you are floating.
-- **TGT speed** above your airspeed: the fastest you can go and still slow down in time. It is worked out from your aircraft's own airbrakes, drag, idle thrust and weight, with some in hand, to reach landing speed for the last kilometre, and it drops for turns so that they don't get too wide. Close the throttle completely when you are above it: that is what opens the airbrakes. A nearly empty C-75 needs reverse thrust as well. On NO Map Overhaul's pattern, and in helicopters, it is up to 1.6 times landing speed instead. Landing vertically on a ship's deck, it is always enough to catch up with the ship. It turns to the warning colour when you are more than 5% below landing speed itself. Not shown for pads. All the TGT figures wait until you are within 20 km, or on the traffic pattern.
+- **TGT speed** above your airspeed: the fastest you can go and still slow down in time. It is worked out from your aircraft's own airbrakes, drag, idle thrust and weight, with some in hand, to reach landing speed for the last kilometre, and it drops for turns so that they don't get too wide. Close the throttle completely when you are above it: that is what opens the airbrakes. A nearly empty C-75 needs reverse thrust as well. On NO Map Overhaul's pattern, and in helicopters, it is up to 1.6 times landing speed instead, or twice for helicopters in combat style. Landing vertically on a ship's deck, it is always enough to catch up with the ship. It turns to the warning colour when you are more than 5% below landing speed itself. Not shown for pads. All the TGT figures wait until you are within 20 km, or on the traffic pattern.
 - **Ships under way:** the compass marker allows for the way the deck slides from under you, angled decks included, and F6 offers the landing deck before the take-off lanes and ski jumps.
 - **Arresting wire warnings**, on ships: `NO ARREST WIRES`, or `NO TAILHOOK` when the ship has them but your loadout has no hook. Nothing is shown when you have both, or in aircraft that land vertically.
 - **TGT sink rate** above your climb rate, once there is a slope to come down. On a runway it eases off over the last metres as a cue to flare: follow it down to about 1.5 m/s. This matters most in heavy aircraft, whose gear can break if you hold the approach sink rate to the ground.
-- **TGT altitude** directly above your altitude, until you are on the glide path: 1,500 ft above the field until the glide path comes down to meet you, or lower while you are being steered to line up. It does not allow for hills on the way. Your climb rate moves up a line to make room.
-- **Field, runway, course and distance**, to the right of the compass, with `LINE UP` and `SHORT FIELD` when they apply.
+- **TGT altitude** directly above your altitude, until you are on the glide path: 1,500 ft above the field until the glide path comes down to meet you, or lower while you are being steered to line up. If there are hills ahead it is higher, enough to clear them with an easy climb. Your climb rate moves up a line to make room.
+- **Field, runway, course and distance**, to the right of the compass, with `LINE UP` and `SHORT FIELD` when they apply. `GLIDE` and a number of degrees means that the glide path is steeper than usual here. `TERRAIN`, with the TGT altitude in the warning colour, means that you are too low to climb over what is ahead: turn away or climb as hard as you can.
 
 The target readouts follow your view when you look around.
 
@@ -57,6 +58,28 @@ The map and minimap outline the selected runway, with its number at the landing 
 ![The map with the selected runway outlined and the approach line leading to it](images/map.jpg)
 
 The game's own landing clearance keeps running, so it may announce a different runway from the one you picked.
+
+## Approach styles
+
+Press Shift+F7 to change how hard the way in is flown, also in flight. The setting `Style` keeps the last one.
+
+| Style | Turns | Fighters join final at least | Above hills | Meant for |
+| --- | --- | --- | --- | --- |
+| Relaxed | up to 45 degrees of bank | 4 km out | 200 m | a damaged aircraft, or getting to know one |
+| Normal | up to 52 | 3.2 km | 150 m | everyday flying |
+| Aggressive (default) | up to 60 | 2.5 km | 100 m | getting down quickly |
+| Combat | up to 70 | 1.8 km | 70 m | getting down before somebody shoots |
+
+These are for light fighters. Heavier aircraft, and full ones, get gentler turns and more room in every style: a loaded C-75 goes from 30 degrees in relaxed to 40 in combat, and joins final about 3.4 to 4 km out. Combat also has you brake later, down to landing speed for the last 600 m instead of the last kilometre.
+
+## Hills
+
+The mod looks at the ground and buildings of the map you are on, a little at a time, so give it a few seconds after picking a runway.
+
+- **Glide path:** the usual 3.4 degrees, or as steep as it takes to clear what is under the last kilometres, up to 7 degrees. Hills beyond the point where you join final don't count, so on some runways joining close in gives you a shallower path than coming straight in from far out. Pads work the same way, from the direction you come from.
+- **Way in and TGT altitude**, as above, also round NO Map Overhaul's pattern.
+
+NO Map Overhaul's own pattern keeps its shape in every style, only the heights and the glide path change. Trees, ships and enemies are not seen. It is guidance, so keep looking out of the window. Set `Terrain` to `false` to turn all of this off.
 
 ## With NO Map Overhaul
 
@@ -76,7 +99,7 @@ Tested against the code of 0.7.6. If a later version changes too much, the log s
 
 ## Settings
 
-Keys, pad glide slope, line-up distance, approach style, the map and minimap markers, clicking on the map, the lead circle, whether the scales follow your view, and the NO Map Overhaul link are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
+Keys, pad glide slope, line-up distance, approach style, whether to allow for hills, the map and minimap markers, clicking on the map, the lead circle, whether the scales follow your view, and the NO Map Overhaul link are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
 
 ## Build
 

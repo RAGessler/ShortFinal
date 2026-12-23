@@ -43,9 +43,9 @@ namespace ShortFinal
         public const float LevelHeight = 457.2f; // 1500 ft, as in the traffic pattern
 
         // Height to fly without a traffic pattern: level until the glide path comes down to meet you.
-        public static float ApproachHeight(float along, float glideDeg)
+        public static float ApproachHeight(float along, float glideDeg, float level = LevelHeight)
         {
-            return Math.Min(LevelHeight, PathHeight(along, glideDeg));
+            return Math.Min(level, PathHeight(along, glideDeg));
         }
 
         // Metres or any other unit from a point to a line between two others.
@@ -64,16 +64,22 @@ namespace ShortFinal
         public static float FlareSink(float path, float height)
         {
             if (path <= SoftSink) return path;
-            return SoftSink + (path - SoftSink) * Math.Max(0f, Math.Min(1f, height / (FlareTime * path)));
+            return SoftSink + (path - SoftSink) * Math.Max(0f, Math.Min(1f, height / FlareHeight(path)));
         }
 
         private const float SoftSink = 1.5f, FlareTime = 2.5f;
+
+        // Metres up to start it at. A little sooner still for a heavy aircraft on a glide path made steeper by hills.
+        private static float FlareHeight(float path)
+        {
+            return (FlareTime + 0.13f * Math.Max(0f, path - 5.4f)) * path;
+        }
 
         // 0 before the flare, 1 for the second before it, 2 in it. Takes the last answer so a wobble doesn't switch it back.
         // Low but still well short of the runway is no flare: there the glide slope has to go on saying so.
         public static int FlareStage(int was, float path, float height, float along, float glideDeg)
         {
-            float start = FlareTime * path;
+            float start = FlareHeight(path);
             if (path <= SoftSink || PathHeight(along, glideDeg) > start * 2f) return 0;
             if (height <= start * (was == 2 ? 1.5f : 1f)) return 2;
             return height <= start * (was > 0 ? 1.5f : 1f) + path ? 1 : 0;
@@ -146,12 +152,11 @@ namespace ShortFinal
         }
 
         // Climb per metre flown that brings you to the path that far ahead: the same path as the scales, carried on
-        // beyond the touchdown point so that the circle doesn't close in on you.
-        public static float LeadSlope(float along, float above, float lead, float glideDeg, bool level)
+        // beyond the touchdown point so that the circle doesn't close in on you. level: height flown until the path comes down.
+        public static float LeadSlope(float along, float above, float lead, float glideDeg, float level)
         {
             float then = (along - lead) * (float)Math.Tan(glideDeg * Math.PI / 180.0);
-            if (level) then = Math.Min(LevelHeight, then);
-            return (then - above) / lead;
+            return (Math.Min(level, then) - above) / lead;
         }
 
         // Needle position in -1..1 for an angular error, with a minimum width in metres

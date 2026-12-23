@@ -26,11 +26,12 @@ namespace ShortFinal
         {
             Selector.Log = Logger;
             Selector.NextField = Config.Bind("Keys", "NextField", KeyCode.F6, "Next airfield, nearest first. Shift reverses.");
-            Selector.NextEnd = Config.Bind("Keys", "NextRunway", KeyCode.F7, "Next runway direction or landing pad at that field.");
+            Selector.NextEnd = Config.Bind("Keys", "NextRunway", KeyCode.F7, "Next runway direction or landing pad at that field. Shift changes the approach style.");
             Selector.Off = Config.Bind("Keys", "Off", KeyCode.F10, "Turn guidance off.");
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
-            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are lined up with the runway, at least. Heavy and fast aircraft get more, enough for the turn they can fly. Fighters flown aggressively get five eighths of it, 2500 for 4000.");
-            Selector.Style = Config.Bind("Approach", "Style", ApproachStyle.Aggressive, "Aggressive: turns as steep as the aircraft is built for, and fighters are lined up closer in. Relaxed: gentle turns and a long final for everything.");
+            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are lined up with the runway, at least. Heavy and fast aircraft get more, enough for the turn they can fly. Fighters get less of it the harder they are flown: 2500 for 4000 when aggressive, 1800 in combat.");
+            Selector.Style = Config.Bind("Approach", "Style", ApproachStyle.Aggressive, "How hard to fly the way in; Shift+F7 changes it in flight. Relaxed: gentle turns, a long final and plenty of room above hills. Normal: firmer turns. Aggressive: turns as steep as the aircraft is built for, and fighters are lined up closer in. Combat: the shortest way down, with hard turns, late braking and little room above hills.");
+            Selector.Terrain = Config.Bind("Approach", "Terrain", true, "Allow for hills and tall buildings: a steeper glide path where the usual one is not clear, a way onto final that leaves room to come down, and a target altitude that keeps you above what is ahead.");
             Selector.ScalesFollowView = Config.Bind("Display", "ScalesFollowView", false, "Centreline and glide slope scales follow your view like the speed and altitude readouts. Off keeps them fixed to the nose, like a real HUD.");
             Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", true, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
@@ -88,8 +89,6 @@ namespace ShortFinal
         }
     }
 
-    public enum ApproachStyle { Aggressive, Relaxed }
-
     internal class Target
     {
         public string Name;
@@ -110,7 +109,7 @@ namespace ShortFinal
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
         internal static ConfigEntry<ApproachStyle> Style;
-        internal static ConfigEntry<bool> ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, HideLines, ClickOnMap, ShowLead;
+        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, HideLines, ClickOnMap, ShowLead;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -188,6 +187,7 @@ namespace ShortFinal
                 Clear(); // new or lost aircraft: drop the old selection
             }
             MapLink.Update();
+            Ground.Work();
             if (Plane == null || ReferenceEquals(Field, null)) return;
 
             Target t = Current;
@@ -236,6 +236,11 @@ namespace ShortFinal
                     Say("Landing guidance off");
                 }
                 else if (e.keyCode == NextField.Value) SelectField(e.shift ? -1 : 1);
+                else if (e.keyCode == NextEnd.Value && e.shift)
+                {
+                    Style.Value = (ApproachStyle)(((int)Style.Value + 1) % 4); // saved with the settings
+                    Say("Approach style: " + Style.Value.ToString().ToLowerInvariant());
+                }
                 else if (e.keyCode == NextEnd.Value && Current != null)
                 {
                     index = (index + 1) % targets.Count;

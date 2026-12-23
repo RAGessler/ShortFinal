@@ -55,7 +55,7 @@ namespace ShortFinal
             }
             if (slowing == null) slowing = new Slowing(wing, 1.6f, 0.2f, 0.8f, 1.2f, 1.8f, 2.6f);
             handling = new Handling(wing, touch, p.verticalLanding, most > 0f ? mass / most : 1f, p.aircraftGLimit, p.turningRadius,
-                nearest, style == ApproachStyle.Aggressive, slowing, Selector.Helicopter(plane));
+                nearest, style, slowing, Selector.Helicopter(plane));
             if (other)
                 Selector.Log.LogInfo(string.Format("{0} at {1:0.0} t: lands at {2:0} m/s, slows by {3:0.00} m/s2 there, {4:0.00} at 1.4 and {5:0.00} at 1.8 times that, wheels {6:0.00}, wing holds {7:0.0} g. Onto final at {8:0} m/s and {9:0} degrees, {10:0.0} km round.",
                     plane.definition.unitName, mass / 1000f, wing, slowing.At(wing), slowing.At(wing * 1.4f), slowing.At(wing * 1.8f), slowing.Gear, slowing.Load,

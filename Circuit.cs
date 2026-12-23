@@ -13,7 +13,6 @@ namespace ShortFinal
     {
         private const double Rad = Math.PI / 180.0;
         private const float LineUp = 3f * 1852f;    // a straight-in lines up at least this far out
-        private const float Slope = 0.06f;          // the game's glide path
         private const float PatternHeight = 457.2f; // 1500 ft
 
         // Shape, in metres.
@@ -25,6 +24,7 @@ namespace ShortFinal
         public float Length;   // runway
         public float Zone;     // threshold to touchdown point
         public float Radius;   // smallest turn to allow for
+        public float Slope = 0.06f; // of the glide path, metres down per metre flown; the game's own unless hills ask for more
 
         // Where we are and what to fly.
         public Leg Leg;
@@ -97,6 +97,36 @@ namespace ShortFinal
             Descending = Slope * remaining < level;
             Height = Descending ? Slope * remaining : level;
             if (Leg == Leg.StraightIn) Height = Slope * (ToX + Zone); // where it joins final, on the glide path
+        }
+
+        // The way ahead to the turn onto final as points a step apart, in the frame of Guidance. For looking at the ground there.
+        public int Ahead(float along, float right, float step, float[] pointAlong, float[] pointRight)
+        {
+            int k = Left ? -1 : 1, count = 0;
+            float x = along - Zone, y = k * right, left = 0f;
+            pointAlong[count] = along;
+            pointRight[count++] = right;
+            if (!following) return count;
+            for (int i = at; i < corners - 1; i++) // the last corner is only there to give final a direction
+            {
+                float toX = cornerX[i], toY = cornerY[i];
+                if (i == at && past > 0f) // already sliding along this one
+                {
+                    float dx0 = cornerX[i + 1] - toX, dy0 = cornerY[i + 1] - toY, all = Math.Max(1f, (float)Math.Sqrt(dx0 * dx0 + dy0 * dy0));
+                    toX += dx0 * past / all;
+                    toY += dy0 * past / all;
+                }
+                float dx = toX - x, dy = toY - y, length = (float)Math.Sqrt(dx * dx + dy * dy);
+                for (float done = step - left; done <= length && count < pointAlong.Length; done += step)
+                {
+                    pointAlong[count] = x + dx * done / length + Zone;
+                    pointRight[count++] = k * (y + dy * done / length);
+                }
+                left = (left + length) % step;
+                x = toX;
+                y = toY;
+            }
+            return count;
         }
 
         private void Follow(float along, float right, float side, float before, float toLanding, float toSide, float lead,
