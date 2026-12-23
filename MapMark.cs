@@ -142,7 +142,7 @@ namespace ShortFinal
                 Square(touch, Mathf.Max(t.Pad.size * 0.5f * scale, 6f * pixel), 2f * pixel);
             }
 
-            float length = Mathf.Max(Selector.FixDistance.Value * scale, 70f * pixel);
+            float length = Mathf.Max((t.Runway != null ? LandingHud.LineUpDistance(plane) : Selector.FixDistance.Value) * scale, 70f * pixel);
             Vector2 side = new Vector2(-inbound.y, inbound.x);
             // Zoomed out, the marks on the line would run into each other, so the shorter it gets the fewer it has:
             // first the distance ticks go, then the second arrow, and last the dashes join up.

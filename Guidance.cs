@@ -115,6 +115,29 @@ namespace ShortFinal
             return vertical ? vectored * (float)(load * load) : normal * (float)Math.Sqrt(load);
         }
 
+        // Degrees between the way the nose points and the way we move over a deck that sails, by our own speed and that over the
+        // deck, x and z of each. A deck built at an angle to its ship slides sideways under whoever just points at it.
+        // Fades out for a hover beside it, where the way we move over it can be any.
+        public static float Drift(float x, float z, float overX, float overZ)
+        {
+            double over = Math.Sqrt(overX * overX + overZ * overZ);
+            return Turn(Bearing(x, z), Bearing(overX, overZ)) * (float)Math.Max(0.0, Math.Min(1.0, (over - 5.0) / 10.0));
+        }
+
+        // Where to point the nose to move that way over a deck. ahead, aside: how the deck itself moves, along the landing
+        // course and to the right of it. speed: our own. All headings relative to that course.
+        public static float Crab(float way, float ahead, float aside, float speed)
+        {
+            double rad = way * Math.PI / 180.0, across = aside * Math.Cos(rad) - ahead * Math.Sin(rad);
+            return way + (float)(Math.Asin(Math.Max(-0.7, Math.Min(0.7, across / Math.Max(1f, speed)))) * 180.0 / Math.PI);
+        }
+
+        // Light aircraft that land on their engines can be told to fly slower than the ship sails, and would never get there.
+        public static float CatchUp(float speed, float sails)
+        {
+            return Math.Max(speed, sails + 10f);
+        }
+
         // How far ahead the lead circle looks. The game's looks a tenth of the way, which close in is no time at all
         // and has you chasing it; five seconds is what a tenth comes to a few kilometres out.
         public static float LeadDistance(float along, float speed)

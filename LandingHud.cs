@@ -61,8 +61,11 @@ namespace ShortFinal
         private static int flare; // Guidance.FlareStage
         private static float turnHeld, turnShown, turnRate; // compass marker: true turn, and as drawn
         private static int turnVersion = -1;
+        private static readonly Join join = new Join();
+        private static int joinVersion = -1;
+        private static float asked; // the TGT speed shown last, m/s
 
-        private static FieldInfo Find(System.Type type, string name)
+        internal static FieldInfo Find(System.Type type, string name)
         {
             FieldInfo f = AccessTools.Field(type, name);
             if (f == null) throw new System.MissingFieldException(type.Name, name);
@@ -168,6 +171,7 @@ namespace ShortFinal
             float angle, course, along, right = 0f, steer;
             bool lineUp = false;
             Circuit pattern = null; // set while following NO Map Overhaul's traffic pattern
+            float sails = 0f, aside = 0f; // speed of a ship's deck along the way we land, and to the right of it
             float heading = Guidance.Bearing(plane.transform.forward.x, plane.transform.forward.z);
             if (toRunway)
             {
@@ -181,19 +185,38 @@ namespace ShortFinal
                 Vector3 rel = pos - touch;
                 along = -Vector3.Dot(rel, inbound);
                 right = Vector3.Dot(rel, Vector3.Cross(Vector3.up, inbound));
+                // Headings are flown over the deck, not over the sea: allow for the way a ship's slides from under us.
+                float drift = 0f, fast = 0f;
+                if (t.Runway.airbase != null && t.Runway.airbase.AttachedAirbase)
+                {
+                    Vector3 own = plane.rb.linearVelocity;
+                    drift = Guidance.Drift(own.x, own.z, velocity.x, velocity.z);
+                    sails = Vector3.Dot(t.Runway.GetVelocity(), inbound);
+                    aside = Vector3.Dot(t.Runway.GetVelocity(), Vector3.Cross(Vector3.up, inbound));
+                    own.y = 0f;
+                    fast = own.magnitude;
+                }
+                float track = Guidance.Turn(course, heading + drift);
                 pattern = MapLink.Pattern(t, Vector3.Dot(touch - use.GetStart().position, inbound));
-                lineUp = pattern == null && Guidance.NeedsFix(along, right);
                 if (pattern != null)
                 {
-                    pattern.Fly(along, right, Guidance.Turn(course, heading), new Vector2(velocity.x, velocity.z).magnitude);
-                    steer = Guidance.Wrap360(course + pattern.Steer);
+                    pattern.Fly(along, right, track, new Vector2(velocity.x, velocity.z).magnitude);
+                    steer = Guidance.Wrap360(course + Guidance.Crab(pattern.Steer, sails, aside, fast));
                 }
-                else if (lineUp)
+                else
                 {
-                    Vector3 fix = touch - inbound * Mathf.Max(500f, Selector.FixDistance.Value) - pos;
-                    steer = Guidance.Bearing(fix.x, fix.z);
+                    if (joinVersion != Selector.Version)
+                    {
+                        joinVersion = Selector.Version;
+                        join.Reset();
+                        asked = 0f;
+                    }
+                    float ground = new Vector2(velocity.x, velocity.z).magnitude;
+                    Handling able = Airframe.Of(plane);
+                    join.Fly(along, right, track, ground, able.RadiusNow(ground, asked), able.TurnRadius, able.Nearest, able.TooFast(ground, along));
+                    lineUp = !join.Final;
+                    steer = Guidance.Wrap360(course + Guidance.Crab(join.Steer, sails, aside, fast));
                 }
-                else steer = Guidance.InterceptHeading(course, along, right);
 
                 // Close to the centreline and facing the runway, near enough for the slope to matter.
                 Established = !lineUp && (pattern == null || pattern.Leg == Leg.Final) && along < GlidePathRange && along > -t.Runway.Length
@@ -272,11 +295,11 @@ namespace ShortFinal
             if (PhysicalHUDRoot.CanUpdateText || textVersion != Selector.Version)
             {
                 textVersion = Selector.Version;
-                WriteText(plane, t, lineUp, pattern, pattern != null ? pattern.Remaining : lineUp ? float.MaxValue : along, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle);
+                WriteText(plane, t, lineUp, pattern, pattern != null ? pattern.Remaining : lineUp ? join.Remaining : along, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle, sails);
             }
         }
 
-        private static void WriteText(Aircraft plane, Target t, bool lineUp, Circuit pattern, float remaining, float ground, float above, float along, float distance, float course, Vector3 velocity, float angle)
+        private static void WriteText(Aircraft plane, Target t, bool lineUp, Circuit pattern, float remaining, float ground, float above, float along, float distance, float course, Vector3 velocity, float angle, float sails)
         {
             AircraftParameters p = plane.GetAircraftParameters();
             string warn = "<color=#" + ColorUtility.ToHtmlStringRGB(ThemeManager.Active.ColorTheme.Warning) + ">";
@@ -300,7 +323,7 @@ namespace ShortFinal
             // Until final, where the glide slope scale takes over. Reads like the altitude display, so the two can be matched.
             // Without a pattern: down to the line-up point's height, or level until the glide path.
             bool level = pattern == null && !lineUp && Guidance.PathHeight(along, angle) > Guidance.LevelHeight;
-            float height = lineUp ? Guidance.ApproachHeight(Mathf.Max(500f, Selector.FixDistance.Value), angle)
+            float height = lineUp ? Guidance.ApproachHeight(join.Out, angle)
                 : pattern != null ? (pattern.Leg != Leg.Final ? pattern.Height : -1f)
                 : level || !onFinal ? Guidance.ApproachHeight(along, angle) : -1f;
             ShowAltitude(height < 0f || !near ? "" : "TGT " + UnitConverter.AltitudeReading(ground + height));
@@ -310,10 +333,15 @@ namespace ShortFinal
             bool slow = plane.radarAlt > 1f && plane.speed < speed * 0.95f; // for landing, wherever we are
             if (speed > 0f)
             {
-                // Faster further out. Vectored aircraft come round the pattern on the wing and slow down on final.
-                float wing = Mathf.Max(speed, Guidance.LandingSpeed(p.landingSpeed, 0f, false, plane.GetMass(), plane.definition.aircraftInfo.maxWeight));
-                float early = (Guidance.SpeedFactor(remaining) - 1f) / 0.6f;
-                speed = Mathf.Lerp(speed, wing * 1.6f, early);
+                // As fast as it can still slow down from in time, and turn.
+                if (pattern == null) speed = asked = Airframe.Of(plane).Target(join.Remaining, join.ToTurn, join.Turning, above);
+                else
+                {
+                    // Faster further out. Vectored aircraft come round the pattern on the wing and slow down on final.
+                    float wing = Mathf.Max(speed, WingSpeed(plane)), early = (Guidance.SpeedFactor(remaining) - 1f) / 0.6f;
+                    speed = Mathf.Lerp(speed, wing * 1.6f, early);
+                }
+                if (sails > 0f && p.verticalLanding) speed = Guidance.CatchUp(speed, sails);
             }
             speedRef.text = speed > 0f && near ? (slow ? warn : "<color=#" + ColorUtility.ToHtmlStringRGB(style.color) + ">")
                 + "TGT " + UnitConverter.SpeedReading(speed) + "</color>" : "";
@@ -325,6 +353,20 @@ namespace ShortFinal
             sinkRef.text = !near || !descend ? "" : "TGT " + UnitConverter.ClimbRateReading(-sink);
 
             info.color = speedRef.color = sinkRef.color = altitudeRef.color = style.color;
+        }
+
+        // Landing speed on the wing at this weight, zero if unknown.
+        private static float WingSpeed(Aircraft plane)
+        {
+            return Guidance.LandingSpeed(plane.GetAircraftParameters().landingSpeed, 0f, false, plane.GetMass(), plane.definition.aircraftInfo.maxWeight);
+        }
+
+        // How far out this aircraft is lined up, for the map.
+        internal static float LineUpDistance(Aircraft plane)
+        {
+            if (plane == null || plane.rb == null) return Selector.FixDistance.Value;
+            Handling able = Airframe.Of(plane);
+            return Join.LineUpDistance(able.Nearest, able.TurnRadius);
         }
 
         // Directly above the altitude, where the game has its climb rate: that moves up a line for as long as we need the space.

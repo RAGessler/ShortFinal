@@ -29,7 +29,8 @@ namespace ShortFinal
             Selector.NextEnd = Config.Bind("Keys", "NextRunway", KeyCode.F7, "Next runway direction or landing pad at that field.");
             Selector.Off = Config.Bind("Keys", "Off", KeyCode.F10, "Turn guidance off.");
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
-            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are steered to line up.");
+            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are lined up with the runway, at least. Heavy and fast aircraft get more, enough for the turn they can fly. Fighters flown aggressively get five eighths of it, 2500 for 4000.");
+            Selector.Style = Config.Bind("Approach", "Style", ApproachStyle.Aggressive, "Aggressive: turns as steep as the aircraft is built for, and fighters are lined up closer in. Relaxed: gentle turns and a long final for everything.");
             Selector.ScalesFollowView = Config.Bind("Display", "ScalesFollowView", false, "Centreline and glide slope scales follow your view like the speed and altitude readouts. Off keeps them fixed to the nose, like a real HUD.");
             Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", true, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
@@ -87,6 +88,8 @@ namespace ShortFinal
         }
     }
 
+    public enum ApproachStyle { Aggressive, Relaxed }
+
     internal class Target
     {
         public string Name;
@@ -106,6 +109,7 @@ namespace ShortFinal
         internal static ManualLogSource Log;
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
+        internal static ConfigEntry<ApproachStyle> Style;
         internal static ConfigEntry<bool> ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, HideLines, ClickOnMap, ShowLead;
 
         internal static Aircraft Plane;
@@ -283,7 +287,14 @@ namespace ShortFinal
             return fields;
         }
 
-        // Runways first, the direction needing the least turning to line up first, then pads.
+        // The only ones the game gives no take-off speed.
+        internal static bool Helicopter(Aircraft plane)
+        {
+            AircraftParameters p = plane.GetAircraftParameters();
+            return p.verticalLanding && p.takeoffSpeed <= 0f;
+        }
+
+        // Runways first, the direction needing the least turning to line up first, then pads. For helicopters pads come first.
         internal static List<Target> TargetsFor(Airbase a, Vector3 here)
         {
             List<Target> list = new List<Target>();
@@ -294,17 +305,18 @@ namespace ShortFinal
                     list.Add(RunwayTarget(r, false));
                     if (r.Reversable) list.Add(RunwayTarget(r, true));
                 }
-            list.Sort((x, y) => LineUpCost(x, here).CompareTo(LineUpCost(y, here)));
+            // Ships have lanes that are only for taking off, ski jumps too. Those come after the ones to land on.
+            list.Sort((x, y) => a.AttachedAirbase && x.Runway.Landing != y.Runway.Landing ? (x.Runway.Landing ? -1 : 1) : LineUpCost(x, here).CompareTo(LineUpCost(y, here)));
             if (a.verticalLandingPoints != null)
             {
-                int n = 0;
+                int n = 0, at = Plane != null && Helicopter(Plane) ? 0 : list.Count;
                 foreach (Airbase.VerticalLandingPoint p in a.verticalLandingPoints)
                 {
                     if (p == null || p.point == null) continue;
                     Target t = new Target();
                     t.Pad = p;
                     t.Name = "PAD " + (++n);
-                    list.Add(t);
+                    list.Insert(at++, t);
                 }
             }
             return list;
