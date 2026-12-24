@@ -24,6 +24,7 @@ namespace ShortFinal
         private static float refreshed;
         private static Vector3 pressedAt;
         private static float pressedTime;
+        private static bool taken; // another mod's panel or tool had the mouse in the last frame
         private static readonly List<RaycastResult> hits = new List<RaycastResult>();
 
         internal static void Update(Aircraft plane)
@@ -40,15 +41,19 @@ namespace ShortFinal
             if (!On || Time.unscaledTime - refreshed > 1f) Refresh(plane);
             On = true;
 
+            // A tool that is done with its click lets go of the mouse at once, so the frame before counts too.
+            bool free = !TacticalLink.TakesMouse, was = taken;
+            taken = !free;
+            if (Input.GetMouseButtonDown(0) && (!free || was)) pressedTime = float.MinValue;
             GlobalPosition cursor;
-            if (!map.TryGetCursorCoordinates(out cursor)) return;
+            if (!free || !map.TryGetCursorCoordinates(out cursor)) return;
             UnitMapIcon icon = IconUnderCursor();
             // Zoomed out, an airfield's own buildings cover its runways.
             bool clear = icon == null || (icon.unit is Building && icon.unit.NetworkHQ == plane.NetworkHQ);
             Hover = clear ? Nearest(map, cursor) : OnShip(icon.unit);
 
             // The same button drags the map, so only a press and release on the spot counts.
-            if (Input.GetMouseButtonDown(0))
+            if (Input.GetMouseButtonDown(0) && !was)
             {
                 pressedAt = Input.mousePosition;
                 pressedTime = Time.unscaledTime;

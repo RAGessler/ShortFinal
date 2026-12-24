@@ -31,6 +31,8 @@ Or open the full-size map and click a runway near the end you want to land over,
 
 Guidance also switches itself off once you have landed and slowed down.
 
+Turn it off yourself and it remembers the airfield and runway: F6 or the landing page take you back to them. After a landing, or in a new aircraft, it starts with the nearest airfield again.
+
 ## What it shows
 
 - **Compass marker:** the heading to fly to line up. It leads you round turns your aircraft can make at its weight and speed, so a loaded transport is sent wider and lined up further out than a light jet. It looks for a way round or over hills that leaves room to come down after them. How hard you turn and how far out you join final depend on the [approach style](#approach-styles). Close in, that can mean flying away from the runway first.
@@ -39,7 +41,7 @@ Guidance also switches itself off once you have landed and slowed down.
 - **Two scales with diamonds**, for centreline and glide slope. Fly toward the diamonds. They appear on final, within 10 km of a runway or 4 km of a pad, and stay on until you land, go around or turn away. Lower the landing gear to bring them up earlier. They stay hidden during `LINE UP`.
 - **`FLARE`:** on land runways, in aircraft that don't land vertically, the word appears in the centre of the HUD a second before it is time to flare. The glide slope scale then loses its dots and its diamond shows your sink rate instead: up means you are sinking too fast, so ease the nose up toward it. Below the centre means you are floating.
 - **TGT speed** above your airspeed: the fastest you can go and still slow down in time. It is worked out from your aircraft's own airbrakes, drag, idle thrust and weight, with some in hand, to reach landing speed for the last kilometre, and it drops for turns so that they don't get too wide. Close the throttle completely when you are above it: that is what opens the airbrakes. A nearly empty C-75 needs reverse thrust as well. On NO Map Overhaul's pattern, and in helicopters, it is up to 1.6 times landing speed instead, or twice for helicopters in combat style. Landing vertically on a ship's deck, it is always enough to catch up with the ship. It turns to the warning colour when you are more than 5% below landing speed itself. Not shown for pads. All the TGT figures wait until you are within 20 km, or on the traffic pattern.
-- **Ships under way:** the compass marker allows for the way the deck slides from under you, angled decks included, and F6 offers the landing deck before the take-off lanes and ski jumps.
+- **Ships under way:** the compass marker allows for the way the deck slides from under you, angled decks included. Ski jumps and other lanes that are only for taking off are not offered.
 - **Arresting wire warnings**, on ships: `NO ARREST WIRES`, or `NO TAILHOOK` when the ship has them but your loadout has no hook. Nothing is shown when you have both, or in aircraft that land vertically.
 - **TGT sink rate** above your climb rate, once there is a slope to come down. On a runway it eases off over the last metres as a cue to flare: follow it down to about 1.5 m/s. This matters most in heavy aircraft, whose gear can break if you hold the approach sink rate to the ground.
 - **TGT altitude** directly above your altitude, until you are on the glide path: 1,500 ft above the field until the glide path comes down to meet you, or lower while you are being steered to line up. If there are hills ahead it is higher, enough to clear them with an easy climb. Your climb rate moves up a line to make room.
@@ -58,6 +60,17 @@ The map and minimap outline the selected runway, with its number at the landing 
 ![The map with the selected runway outlined and the approach line leading to it](images/map.jpg)
 
 The game's own landing clearance keeps running, so it may announce a different runway from the one you picked.
+
+## The landing page
+
+Open the full-size map and press `LAND` among the buttons beside it. No other mod is needed. The page has:
+
+- the airfield between arrows, guidance on and off, approach style and terrain
+- a landing checklist with fixed numbers to read beforehand: where to be lined up and how high, speed for the turn onto final, gear, glide path and sink rate, landing speed at this weight and from where, and the height of the field. What to do at the moment stays on the HUD
+- the approach from the side, with the runway on the right: the highest ground and buildings under it, water in blue, the glide path over them and where you should be lined up. What the glide path has to be steeper for is in the warning colour. For ships it shows the coast from where the ship is now; the glide path to a deck stays at 3.4 degrees, so look for hills that reach it
+- every runway direction and pad at that airfield, with length and course. Click one to be guided there
+
+It works in any view, and shows the nearest airfield until you pick one, or the last one after you turn guidance off. It uses one of the free buttons there; if other mods have taken them all, the log says so. Set `MapPanel` to `false` to leave it out.
 
 ## Approach styles
 
@@ -97,9 +110,21 @@ Heights are measured from the runway. NO Map Overhaul 0.7.6 measures from the gr
 
 Tested against the code of 0.7.6. If a later version changes too much, the log says so and the two mods work separately. To turn this off, set `Link` to `false` in the settings file and restart.
 
+## With Tactical Map MFD
+
+If [Tactical Map MFD](https://github.com/oguzdeler/TacticalMapMFD) is installed, the two work together:
+
+- **The landing page takes the place of its NAV panel**, under the same `NAV` button and in the look of its other pages.
+- **Or keep its NAV panel:** set `ReplaceItsNavPanel` to `false` and restart. The two then share one airfield: the panel shows the field and runway you are being guided to, its arrows move the guidance to the next field, and `AUTO NEAREST` ends it. Two buttons are added to it: `SHORT FINAL` starts or ends guidance to the airfield the panel shows, and `NEXT RWY/PAD` does the same as F7.
+- **One landing display, this one.** Its own landing display, `GEAR UP` reminder included, stays hidden in every view. Pick an airfield to get guidance. To have it back while this mod is not guiding you, set `ReplaceItsLandingDisplay` to `false`. With the classic HUD, where this mod has no display, it always stays.
+- **Map clicks stay where they belong.** Runways cannot be clicked through its panels, or while its targeting pod, `MAP PICK` or box selection is in use.
+- **Its units.** Readouts and the marks along the approach line follow the units chosen on its HUD panel.
+
+Tested with 1.2.0, and with a copy of it that has no NAV panel. Each of these works without the others, so if a later version changes something, the log says what is missing and the rest goes on working. To turn this off, set `Link` under `Tactical Map MFD` to `false` in the settings file and restart.
+
 ## Settings
 
-Keys, pad glide slope, line-up distance, approach style, whether to allow for hills, the map and minimap markers, clicking on the map, the lead circle, whether the scales follow your view, and the NO Map Overhaul link are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
+Keys, pad glide slope, line-up distance, approach style, whether to allow for hills, the map and minimap markers, clicking on the map, the lead circle, whether the scales follow your view, and the links with NO Map Overhaul and Tactical Map MFD are in `BepInEx/config/ragessler.shortfinal.cfg`, created the first time the mod runs.
 
 ## Build
 

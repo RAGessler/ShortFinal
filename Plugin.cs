@@ -16,7 +16,8 @@ using UnityEngine;
 namespace ShortFinal
 {
     [BepInPlugin(Id, "Short Final", Version)]
-    [BepInDependency(MapLink.Id, BepInDependency.DependencyFlags.SoftDependency)] // only so that it loads first
+    [BepInDependency(MapLink.Id, BepInDependency.DependencyFlags.SoftDependency)] // only so that they load first
+    [BepInDependency(TacticalLink.Id, BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
         public const string Id = "ragessler.shortfinal";
@@ -25,7 +26,7 @@ namespace ShortFinal
         private void Awake()
         {
             Selector.Log = Logger;
-            Selector.NextField = Config.Bind("Keys", "NextField", KeyCode.F6, "Next airfield, nearest first. Shift reverses.");
+            Selector.NextField = Config.Bind("Keys", "NextField", KeyCode.F6, "Next airfield, nearest first. Shift reverses. After turning guidance off it starts with the last one again.");
             Selector.NextEnd = Config.Bind("Keys", "NextRunway", KeyCode.F7, "Next runway direction or landing pad at that field. Shift changes the approach style.");
             Selector.Off = Config.Bind("Keys", "Off", KeyCode.F10, "Turn guidance off.");
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
@@ -36,9 +37,15 @@ namespace ShortFinal
             Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", true, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
             Selector.ShowOnMinimap = Config.Bind("Display", "ShowOnMinimap", true, "The same on the minimap, without the text.");
+            Selector.MapPanel = Config.Bind("Display", "MapPanel", true, "Add a LAND page to the buttons beside the full-size map: airfield, runways and pads to choose from, a landing checklist and the approach from the side. Uses one of the free buttons. With Tactical Map MFD installed see its section too. Takes effect after a restart.");
             Selector.ClickOnMap = Config.Bind("Display", "ClickOnMap", true, "Outline friendly runways and pads on the full-size map and click one to land there. NO Map Overhaul's Runway tool does this instead when linked.");
             Selector.LinkMap = Config.Bind("NO Map Overhaul", "Link", true, "With NO Map Overhaul installed: share one target runway, use its map drawings and runway label, and guide round its traffic pattern. Takes effect after a restart.");
             Selector.HideLines = Config.Bind("NO Map Overhaul", "HidePatternLines", false, "Hide the lines NO Map Overhaul draws in the cockpit view between its approach and turn points. The points, their labels and the map stay. Needs Link.");
+
+            Selector.LinkTactical = Config.Bind("Tactical Map MFD", "Link", true, "With Tactical Map MFD installed: show the landing page among its panels, or share one airfield with its NAV panel, leave the mouse to its panels and tools, and replace its landing display. Takes effect after a restart.");
+
+            Selector.ReplaceDisplay = Config.Bind("Tactical Map MFD", "ReplaceItsLandingDisplay", true, "Never show Tactical Map MFD's own landing display, so that this mod's is the only one. Off: it shows while this mod is not guiding you anywhere. Either way it stays with the classic HUD, where this mod has no display. Needs Link.");
+            Selector.ReplacePanel = Config.Bind("Tactical Map MFD", "ReplaceItsNavPanel", true, "Put this mod's landing page in the place of Tactical Map MFD's NAV panel. Off: its NAV panel stays, with two buttons for this mod on it. Needs Link and MapPanel. Takes effect after a restart.");
 
             Harmony harmony = new Harmony(Id);
             try
@@ -53,6 +60,7 @@ namespace ShortFinal
                 return;
             }
             MapLink.Start(harmony);
+            TacticalLink.Start(harmony);
 
             // Own hidden object, so a scene change cannot remove the key handling.
             GameObject go = new GameObject("ShortFinal");
@@ -109,7 +117,7 @@ namespace ShortFinal
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
         internal static ConfigEntry<ApproachStyle> Style;
-        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, HideLines, ClickOnMap, ShowLead;
+        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, LinkTactical, ReplaceDisplay, ReplacePanel, MapPanel, HideLines, ClickOnMap, ShowLead;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -126,11 +134,7 @@ namespace ShortFinal
 
         internal static string FieldName
         {
-            get
-            {
-                return Field.SavedAirbase != null && !string.IsNullOrEmpty(Field.SavedAirbase.DisplayName)
-                    ? Field.SavedAirbase.DisplayName : Field.name;
-            }
+            get { return NameOf(Field); }
         }
 
         internal static void Clear()
@@ -171,7 +175,7 @@ namespace ShortFinal
             Say("Landing guidance off");
         }
 
-        private static void Say(string message)
+        internal static void Say(string message)
         {
             AircraftActionsReport report = SceneSingleton<AircraftActionsReport>.i;
             if (report != null) report.ReportText(message, 4f);
@@ -185,6 +189,7 @@ namespace ShortFinal
             {
                 Plane = now;
                 Clear(); // new or lost aircraft: drop the old selection
+                Forget();
             }
             MapLink.Update();
             Ground.Work();
@@ -194,6 +199,7 @@ namespace ShortFinal
             if (Field == null || Field.disabled || t == null || !t.Alive)
             {
                 Clear();
+                Forget();
                 Say("Airfield no longer available");
                 return;
             }
@@ -202,13 +208,18 @@ namespace ShortFinal
             else if (airborne && Plane.radarAlt < 1f && Plane.rb != null)
             {
                 Vector3 ground = t.Runway != null ? t.Runway.GetVelocity() : t.Pad.GetVelocity();
-                if ((Plane.rb.linearVelocity - ground).magnitude < (t.Runway != null ? 15f : 2f)) Clear();
+                if ((Plane.rb.linearVelocity - ground).magnitude < (t.Runway != null ? 15f : 2f))
+                {
+                    Clear();
+                    Forget();
+                }
             }
         }
 
         // Runs whatever the camera view or HUD style, as the map is shared by all of them.
         private void LateUpdate()
         {
+            TacticalPage.Update();
             if (mapFailed) return;
             try
             {
@@ -237,15 +248,8 @@ namespace ShortFinal
                 }
                 else if (e.keyCode == NextField.Value) SelectField(e.shift ? -1 : 1);
                 else if (e.keyCode == NextEnd.Value && e.shift)
-                {
-                    Style.Value = (ApproachStyle)(((int)Style.Value + 1) % 4); // saved with the settings
-                    Say("Approach style: " + Style.Value.ToString().ToLowerInvariant());
-                }
-                else if (e.keyCode == NextEnd.Value && Current != null)
-                {
-                    index = (index + 1) % targets.Count;
-                    Announce();
-                }
+                    NextStyle();
+                else if (e.keyCode == NextEnd.Value) NextTarget();
             }
             catch (Exception ex)
             {
@@ -254,10 +258,82 @@ namespace ShortFinal
             }
         }
 
+        // The next runway direction or pad at the same field.
+        internal static void NextTarget(int step = 1)
+        {
+            if (Current == null) return;
+            index = (index + step + targets.Count) % targets.Count;
+            Announce();
+        }
+
+        // The list to choose from at the airfield selected, in the order F7 has them.
+        internal static List<Target> Targets { get { return targets; } }
+
+        internal static void Choose(Target t)
+        {
+            int i = targets.IndexOf(t);
+            if (i < 0 || i == index) return;
+            index = i;
+            Announce();
+        }
+
+        internal static Airbase Nearest()
+        {
+            Airbase best = null;
+            foreach (Airbase a in Fields())
+                if (best == null || (a.center.position - Plane.transform.position).sqrMagnitude < (best.center.position - Plane.transform.position).sqrMagnitude) best = a;
+            return best;
+        }
+
+        internal static string NameOf(Airbase field)
+        {
+            return field.SavedAirbase != null && !string.IsNullOrEmpty(field.SavedAirbase.DisplayName) ? field.SavedAirbase.DisplayName : field.name;
+        }
+
+        internal static void NextStyle()
+        {
+            Style.Value = (ApproachStyle)(((int)Style.Value + 1) % 4); // saved with the settings
+            Say("Approach style: " + Style.Value.ToString().ToLowerInvariant());
+        }
+
+        // What was selected when guidance was turned off, to come back to. Forgotten after a landing and with a new aircraft.
+        private static Airbase lastField;
+        private static Target lastTarget;
+
+        // Null when there is none, or it is no longer one of ours to land at.
+        internal static Airbase Last
+        {
+            get { return lastField != null && Plane != null && Fields().Contains(lastField) ? lastField : null; }
+        }
+
+        internal static void Forget()
+        {
+            lastField = null;
+            lastTarget = null;
+        }
+
+        // Back to the last airfield, and to the same runway or pad if it is still there.
+        internal static bool Resume()
+        {
+            Airbase field = Last;
+            if (field == null) return false;
+            Target was = lastTarget;
+            return Select(field, t => t.Runway == was.Runway && t.Reverse == was.Reverse && t.Pad == was.Pad) || SelectField(field);
+        }
+
+        // The best way to land at this field. False if it is not one of ours, or has nothing to land on.
+        internal static bool SelectField(Airbase field)
+        {
+            return Plane != null && field != null && Fields().Contains(field) && Select(field, t => true);
+        }
+
         private static void Announce()
         {
             Version++;
+            lastField = Field;
+            lastTarget = Current;
             MapLink.Push(Current);
+            if (LandingHud.CanShow(Plane, Current)) return; // the landing display says all of this itself
             HUDModeManager mode = SceneSingleton<HUDModeManager>.i;
             string deck = LandingHud.Deck(Plane, Current);
             Say("Approach: " + FieldName + ", " + Current.Name + (!string.IsNullOrEmpty(deck) ? ", " + deck.ToLowerInvariant() : "")
@@ -266,9 +342,10 @@ namespace ShortFinal
 
         // Every friendly field with anything to land on. The game's own takeoff-length
         // and VTOL filters are deliberately not applied.
-        private static void SelectField(int step)
+        internal static void SelectField(int step)
         {
             if (Plane.NetworkHQ == null) { Say("No faction, no airfields"); return; }
+            if (Field == null && Resume()) return;
             Vector3 here = Plane.transform.position;
             List<Airbase> fields = Fields();
             if (fields.Count == 0) { Say("No friendly airfield found"); return; }
@@ -307,11 +384,11 @@ namespace ShortFinal
                 foreach (Airbase.Runway r in a.runways)
                 {
                     if (r == null || r.Start == null || r.End == null) continue;
+                    if (a.AttachedAirbase && !r.Landing) continue; // ski jumps and other lanes that ships have only for taking off
                     list.Add(RunwayTarget(r, false));
                     if (r.Reversable) list.Add(RunwayTarget(r, true));
                 }
-            // Ships have lanes that are only for taking off, ski jumps too. Those come after the ones to land on.
-            list.Sort((x, y) => a.AttachedAirbase && x.Runway.Landing != y.Runway.Landing ? (x.Runway.Landing ? -1 : 1) : LineUpCost(x, here).CompareTo(LineUpCost(y, here)));
+            list.Sort((x, y) => LineUpCost(x, here).CompareTo(LineUpCost(y, here)));
             if (a.verticalLandingPoints != null)
             {
                 int n = 0, at = Plane != null && Helicopter(Plane) ? 0 : list.Count;

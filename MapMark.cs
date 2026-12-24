@@ -154,7 +154,7 @@ namespace ShortFinal
             for (int i = 0; i < dashes; i++)
                 Edged(touch - inbound * (step * (i + 0.95f)), touch - inbound * (step * (i + 0.35f)), 1.5f * pixel);
 
-            float unit = (PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric ? 1000f : 1852f) * scale;
+            float unit = TacticalLink.Mark(PlayerSettings.unitSystem == PlayerSettings.UnitSystem.Metric ? 1000f : 1852f) * scale;
             if (unit > 40f * pixel)
                 for (float d = unit; d <= length + 0.01f * unit; d += unit)
                     Edged(touch - inbound * d - side * (4f * pixel), touch - inbound * d + side * (4f * pixel), 1.5f * pixel);

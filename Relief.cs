@@ -21,6 +21,9 @@ namespace ShortFinal
 
         public int Count { get { return top.Length; } }
 
+        // The highest thing across the approach that many steps out, or MinValue where nobody looked.
+        public float Highest(int i) { return top[i]; }
+
         // The highest thing across the approach that many steps before the touchdown point.
         public void Set(int i, float height)
         {

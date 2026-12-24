@@ -14,7 +14,7 @@ namespace ShortFinal
     internal static class LandingHud
     {
         // The slope the game draws its own runway glide path at (6% grade).
-        private const float RunwayAngle = 3.434f;
+        internal const float RunwayAngle = 3.434f;
 
         private static readonly FieldInfo LineField = Find(typeof(PhysicalAirbaseOverlay), "glideslopeLineRenderer");
         private static readonly FieldInfo DotField = Find(typeof(PhysicalAirbaseOverlay), "glideslopeAimPointRenderer");
@@ -49,6 +49,13 @@ namespace ShortFinal
 
         // We are drawing, and it is too early for a glide path line, whoever would like to draw it.
         internal static bool HideGlidePath { get; private set; }
+
+        // Our display is on, or a field is selected and it is waiting for the end of the take-off.
+        internal static bool Showing
+        {
+            get { return Selector.Current != null && Time.frameCount - shownAt <= 1; }
+        }
+        private static int shownAt = -10; // frame
 
         private const float GlidePathRange = 10000f; // about 600 m up the slope
         private const float PadRange = 4000f;        // pads have no final, so this stands in for it
@@ -128,6 +135,16 @@ namespace ShortFinal
                 flying = true;
         }
 
+        // In flight, in the cockpit and with the 3D HUD, the only place this display is made for.
+        internal static bool CanShow(Aircraft plane, Target t)
+        {
+            CameraStateManager cams = SceneSingleton<CameraStateManager>.i;
+            HUDModeManager mode = SceneSingleton<HUDModeManager>.i;
+            return t != null && t.Alive && plane != null && plane == flown && flying && !plane.disabled && plane.rb != null
+                && cams != null && cams.mainCamera != null && SceneSingleton<PhysicalHUDRoot>.i != null && mode != null && mode.IsPhysical3D
+                && CameraStateManager.cameraMode == CameraMode.cockpit && cams.followingUnit == plane;
+        }
+
         // Returns true when it has drawn the landing display in place of the game's own.
         internal static bool Draw(PhysicalAirbaseOverlay overlay)
         {
@@ -143,17 +160,16 @@ namespace ShortFinal
             TrackFlight(plane);
             CameraStateManager cams = SceneSingleton<CameraStateManager>.i;
             PhysicalHUDRoot hud = SceneSingleton<PhysicalHUDRoot>.i;
-            HUDModeManager mode = SceneSingleton<HUDModeManager>.i;
-            if (t == null || !t.Alive || plane == null || !flying || plane.disabled || plane.rb == null
-                || cams == null || cams.mainCamera == null || hud == null || mode == null || !mode.IsPhysical3D
-                || CameraStateManager.cameraMode != CameraMode.cockpit || cams.followingUnit != plane)
+            if (!CanShow(plane, t))
             {
                 SetVisible(false);
                 HideGlidePath = t != null && plane != null && !flying; // nor the game's line during take-off
+                if (HideGlidePath) shownAt = Time.frameCount;
                 return false;
             }
             if ((root == null || readouts == null || info == null || speedRef == null || sinkRef == null || altitudeRef == null || flareCue == null) && !Build(overlay, hud)) return false;
             SetVisible(true);
+            shownAt = Time.frameCount;
 
             linesUsed = dotsUsed = 0;
             flareCue.enabled = false;
@@ -353,6 +369,9 @@ namespace ShortFinal
             if (PhysicalHUDRoot.CanUpdateText || textVersion != Selector.Version)
             {
                 textVersion = Selector.Version;
+                Now.Level = level;
+                Now.Turn = lineUp ? join.Out : 0f;
+                Now.Pattern = pattern != null;
                 WriteText(plane, t, lineUp, pattern, pattern != null ? pattern.Remaining : lineUp ? join.Remaining : along, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle, sails, able, over);
             }
         }
@@ -360,6 +379,7 @@ namespace ShortFinal
         // Changes of the glide path come in gently, so that the scales and the circle don't jump.
         private static void Ease(float wanted)
         {
+            Now.Glide = wanted;
             glide = glide <= 0f ? wanted : Mathf.MoveTowards(glide, wanted, Time.deltaTime * 0.5f);
         }
 
@@ -375,9 +395,7 @@ namespace ShortFinal
             AircraftParameters p = plane.GetAircraftParameters();
             string warn = "<color=#" + ColorUtility.ToHtmlStringRGB(ThemeManager.Active.ColorTheme.Warning) + ">";
             string deck = Deck(plane, t);
-            // Ships say what is wrong with their wires instead, and a hook makes any runway with wires long enough.
-            bool shortField = t.Runway != null && !p.verticalLanding && t.Runway.Length < p.takeoffDistance
-                && deck == null && !(t.Runway.Arrestor && plane.weaponManager.HasTailHook());
+            bool shortField = ShortField(plane, t);
             int crs = Mathf.RoundToInt(course) % 360;
 
             StringBuilder s = new StringBuilder();
@@ -403,8 +421,7 @@ namespace ShortFinal
                 : over ? safe : flat || !onFinal ? Guidance.ApproachHeight(along, angle, level) : -1f;
             ShowAltitude(height < 0f || !(near || danger) ? "" : (danger ? warn : "<color=#" + ColorUtility.ToHtmlStringRGB(style.color) + ">") + "TGT " + UnitConverter.AltitudeReading(ground + height) + "</color>");
 
-            float speed = t.Runway == null ? 0f : Guidance.LandingSpeed(p.landingSpeed, p.shortLandingSpeed, p.verticalLanding,
-                plane.GetMass(), plane.definition.aircraftInfo.maxWeight);
+            float speed = t.Runway == null ? 0f : LandingSpeed(plane);
             bool slow = plane.radarAlt > 1f && plane.speed < speed * 0.95f; // for landing, wherever we are
             if (speed > 0f)
             {
@@ -466,6 +483,29 @@ namespace ShortFinal
             if (plane.GetAircraftParameters().verticalLanding) return "";
             if (!t.Runway.Arrestor) return "NO ARREST WIRES";
             return plane.weaponManager.HasTailHook() ? "" : "NO TAILHOOK";
+        }
+
+        // Ships say what is wrong with their wires instead, and a hook makes any runway with wires long enough.
+        internal static bool ShortField(Aircraft plane, Target t)
+        {
+            AircraftParameters p = plane.GetAircraftParameters();
+            return t.Runway != null && !p.verticalLanding && t.Runway.Length < p.takeoffDistance
+                && Deck(plane, t) == null && !(t.Runway.Arrestor && plane.weaponManager.HasTailHook());
+        }
+
+        // The approach the display is leading along, for the page beside the map to agree with. Only up to date while Showing.
+        internal sealed class Approach
+        {
+            public float Glide, Level, Turn; // degrees, height before the glide path, where the turn onto final ends or 0
+            public bool Pattern;             // NO Map Overhaul's, with heights of its own
+        }
+        internal static readonly Approach Now = new Approach();
+
+        // At this weight, zero if unknown.
+        internal static float LandingSpeed(Aircraft plane)
+        {
+            AircraftParameters p = plane.GetAircraftParameters();
+            return Guidance.LandingSpeed(p.landingSpeed, p.shortLandingSpeed, p.verticalLanding, plane.GetMass(), plane.definition.aircraftInfo.maxWeight);
         }
 
         private static string LegName(Leg leg)

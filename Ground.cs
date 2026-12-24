@@ -128,6 +128,30 @@ namespace ShortFinal
             return relief;
         }
 
+        // What is under the approach selected, for showing it: heights above the touchdown point every 100 m.
+        // Returns how many are known. Level with a runway counts what belongs to its own field.
+        internal static int Profile(Target t, float[] heights)
+        {
+            if (!On || t == null || (t.Runway != null && slopesVersion != Selector.Version)) return 0;
+            if (t.Runway != null && slopes != null)
+            {
+                int known = Math.Min(row, heights.Length);
+                for (int i = 0; i < known; i++) heights[i] = slopes.Highest(i) == float.MinValue ? 0f : slopes.Highest(i);
+                return known;
+            }
+            // Pads and ships' decks: from where they are now, as ships sail along the coast. Over the squares looked up before, so
+            // only what is new costs anything. The sea, until somebody has looked.
+            Airbase field = t.Runway != null ? t.Runway.airbase : Selector.Field;
+            bool ship = field != null && field.AttachedAirbase;
+            int count = t.Runway != null ? heights.Length : Math.Min(heights.Length, (int)(PadLook / Small) + 1);
+            for (int i = 0; i < count; i++)
+            {
+                float a = i * Small, top = Mathf.Max(Near(a, 0f), Mathf.Max(Near(a, 50f), Near(a, -50f)));
+                heights[i] = !ship && a < 150f ? 0f : top == float.MinValue ? -touch.y : top;
+            }
+            return count;
+        }
+
         // Round the traffic pattern to the turn onto final.
         internal static void Weigh(Relief on, Circuit pattern, float a, float r, float above, float speed)
         {
