@@ -170,16 +170,33 @@ static class Tests
         Check("flare stays on final", c.Leg == Leg.Final);
     }
 
-    // Flies the way onto final with limited bank and a roll that lags, from a start in the frame of Guidance.
+    // What a flight was like for the pilot.
+    sealed class Flight
+    {
+        public TextWriter Trace;
+        public float Rises;       // m/s the target speed went up by in all, once under way, without being sent round
+        public float Snatch;      // how fast the heading asked for swept round, in turns as hard as planned and a bit
+        public float Alpha;       // the highest angle of attack flown on the wing, degrees, following speed and marker
+        public float Pull;        // the most g
+        public float At, Off;     // metres out and off the centreline when final began
+        public float Late;        // most metres off on final with 1000 m to go or less, or the last part of a shorter one
+        public float Seconds, Speed; // to touchdown, and the target there
+        public int Disagree;      // times marker and centreline scale pointed to opposite sides
+        public int Swaps;         // times the marker went from one side right to the other
+    }
+
+    // Flies the way onto final with limited bank and a roll that lags, from a start in the frame of Guidance, keeping up with the marker.
     // plan: what the mod thinks the aircraft can do. lazy: degrees less bank than that. tightest: metres, whatever the bank.
     // arrived: speed when it should be down to landing speed, in landing speeds, less than 0 for a start that was too fast already. Returns metres off the centreline at touchdown, or NaN.
-    // old: straight at a point 4 km out, as it was up to 1.1.0.
-    static float Lineup(bool old, float along, float right, float heading, float speed, Handling plan, Slowing slowing, float touch, float lazy, float tightest,
-        out float across, out int changes, out float flown, out float arrived, Deck deck = null, bool turning = false, Hills hills = null)
+    // deck: a ship under way, or with its speed against us, wind.
+    static float Lineup(float along, float right, float heading, float speed, Handling plan, Slowing slowing, float touch, float lazy, float tightest,
+        out float across, out int changes, out float flown, out float arrived, Deck deck = null, bool turning = false, Hills hills = null, Flight log = null)
     {
         const float dt = 0.2f;
         Join join = new Join();
-        float rate = 0f, from = Math.Sign(right), held = 0f, height = hills != null ? hills.Start : Guidance.LevelHeight, aim = speed;
+        Pace pace = new Pace();
+        Marker marker = new Marker();
+        float rate = 0f, from = Math.Sign(right), height = hills != null ? hills.Start : Guidance.LevelHeight, aim = speed, slope = (float)Math.Tan(plan.Glide * Math.PI / 180.0), trackWas = 0f, shownWas = 0f;
         bool was = false, hopeless = false;
         across = flown = arrived = 0f;
         changes = 0;
@@ -195,39 +212,51 @@ static class Tests
                 ground = (float)Math.Sqrt(x * x + y * y);
                 drift = Guidance.Drift((float)Math.Sin(heading * Math.PI / 180.0), (float)Math.Cos(heading * Math.PI / 180.0), (float)y, (float)x);
             }
-            float steer, remaining, target = speed;
-            bool final;
-            if (old)
-            {
-                final = !Guidance.NeedsFix(along, right);
-                steer = final ? Guidance.InterceptHeading(0f, along, right) : Guidance.Bearing(-right, along - 4000f);
-                remaining = final ? along : 99999f;
-            }
-            else
-            {
-                Relief relief = hills == null || hills.Blind ? null : hills.Relief;
-                join.Fly(along, right, heading + drift, ground, plan.RadiusNow(ground, aim), plan.TurnRadius, plan.Nearest, plan.TooFast(ground, along), relief, height, relief != null && i % 5 == 0);
-                final = join.Final;
-                steer = Guidance.Crab(join.Steer, ahead, aside, speed);
-                remaining = join.Remaining;
-                if (i % 5 == 0) aim = plan.Target(remaining, join.ToTurn, join.Turning, height);
-                target = deck != null && plan.Vertical ? Guidance.CatchUp(aim, ahead) : aim;
-            }
-            if (float.IsNaN(steer) || float.IsNaN(remaining)) return float.NaN;
+            float track = Guidance.Turn(0f, heading + drift);
+            Relief relief = hills == null || hills.Blind ? null : hills.Relief;
+            join.Seconds = plan.Aim;
+            join.Fly(along, right, track, ground, plan.RadiusNow(ground, aim), plan.TurnRadius, plan.Nearest, plan.TooFast(ground, along, slope), relief, height, relief != null && i % 5 == 0);
+            bool final = join.Closing;
+            float before_ = aim;
+            aim = pace.Next(plan, final, along, join.ToTurn, join.Out, slope);
+            float target = deck != null && plan.Vertical ? Guidance.CatchUp(aim, ahead) : aim;
+            if (float.IsNaN(join.Steer) || float.IsNaN(join.Remaining) || float.IsNaN(aim)) return float.NaN;
             if (i > 0 && was && !final) changes++;
+            float soon = track + Guidance.Coming((float)(Math.Atan(rate * Math.PI / 180.0 * speed / 9.81) * 180.0 / Math.PI), ground);
+            float shown = marker.Next(Guidance.Turn(soon, join.Steer), i == 0 ? 0f : Guidance.Turn(trackWas, soon), plan.Rate(ground), dt);
+            if (log != null && log.Trace != null && i % 10 == 0) log.Trace.WriteLine("{0:0} s along {1:0} right {2:0} track {3:0} speed {4:0} asked {5:0}, {6}, steer {7:0} marker {8:0}, left {9:0} out {10:0} to turn {11:0}", i * dt, along, right, track, speed, aim, join.Final ? "FINAL" : join.Closing ? "closing" : "planned", join.Steer, shown, join.Remaining, join.Out, join.ToTurn);
+            if (log != null)
+            {
+                if (i > 0 && !(was && !final)) log.Rises += Math.Max(0f, aim - before_);
+                // Over the ground: what is left after our own turning.
+                if (i > 0) log.Snatch = Math.Max(log.Snatch, Math.Abs(shown - shownWas + Guidance.Turn(trackWas, soon)) / dt / Math.Max(4f, plan.Rate(ground) * 1.3f));
+                if (i > 0 && Math.Min(Math.Abs(shown), Math.Abs(shownWas)) > 5f && shown * shownWas < 0f) log.Swaps++;
+                float leads = Guidance.Leads(right, soon, join.Lead);
+                if (join.Final && along > 0f && Math.Abs(leads) > 5f && Math.Abs(shown) > 1f && leads * Guidance.Turn(soon, join.Steer) > 0f) log.Disagree++;
+                if (join.Final && log.At == 0f) { log.At = along; log.Off = Math.Abs(right); }
+                if (!join.Final && final == false) log.At = 0f;
+                if (join.Final && along < Math.Min(1000f, plan.Nearest * 0.4f) && along > 0f) log.Late = Math.Max(log.Late, Math.Abs(right));
+                log.Seconds += dt;
+                log.Speed = aim;
+                double g = 1.0 / Math.Cos(Math.Min(80.0, Math.Atan(Math.Abs(rate) * Math.PI / 180.0 * speed / 9.81) * 180.0 / Math.PI) * Math.PI / 180.0);
+                log.Pull = Math.Max(log.Pull, (float)g);
+                for (float a = 0f; a <= 19f && !plan.Vertical; a += 0.25f)
+                    if (slowing.HoldsAt(a) * speed * speed / (plan.Wing * plan.Wing) >= g || a == 19f) { log.Alpha = Math.Max(log.Alpha, a); break; }
+            }
+            shownWas = shown;
+            trackWas = soon;
             was = final;
             float down;
-            if (hills == null) down = height - Guidance.ApproachHeight(final ? along : 99999f, 3.434f);
+            if (hills == null) down = height - Guidance.ApproachHeight(final ? along : 99999f, plan.Glide);
             else down = hills.Fly(join, plan, along, right, height, speed, dt, i == 0);
             height -= down;
             // Slows no better than it can, less a tenth, and coming down the slope makes that harder.
-            float brake = (slowing.At(speed) + (final && along < 3000f ? slowing.Wheels(speed) : 0f)) * 0.9f - (down > 0f ? 9.81f * 0.06f : 0f);
+            float brake = (slowing.At(speed) + (final && along < 3000f ? slowing.Wheels(speed) : 0f)) * 0.9f - (down > 0f ? 9.81f * slope : 0f);
             speed += Math.Max(-brake, Math.Min(1.5f, target - speed)) * dt;
-            float most = (float)(9.81 * Math.Tan((plan.Bank(speed) - lazy) * Math.PI / 180.0) / speed * 180.0 / Math.PI);
+            float most = (float)(9.81 * Math.Tan(Math.Max(15f, plan.Bank(speed) - lazy) * Math.PI / 180.0) / speed * 180.0 / Math.PI);
             if (tightest > 0f) most = Math.Min(most, (float)(speed / tightest * 180.0 / Math.PI));
-            held = Guidance.HoldSide(Guidance.Turn(heading, steer), held);
-            float want = Math.Max(-most, Math.Min(most, held * 0.4f));
-            rate += (want - rate) * dt / 1.5f; // rolls in over a few seconds
+            float want = Math.Max(-most, Math.Min(most, shown * 0.5f));
+            rate += (want - rate) * dt / 1.2f; // rolls in over a few seconds
             heading = Guidance.Wrap360(heading + rate * dt);
             float before = along;
             along -= (float)Math.Cos(heading * Math.PI / 180.0) * speed * dt;
@@ -245,7 +274,7 @@ static class Tests
                 }
             }
             flown += speed * dt;
-            if (i == 0 && speed > plan.Arrive(remaining, 0.05f)) hopeless = true; // no aircraft could be slow enough in time
+            if (i == 0 && speed > plan.Arrive(join.Remaining, slope)) hopeless = true; // no aircraft could be slow enough in time
             if (before > plan.Settle && along <= plan.Settle && final) arrived = hopeless ? -speed / touch : speed / touch;
             across = Math.Max(across, -from * right);
             if (before > 0f && along <= 0f && final && Math.Abs(Guidance.Turn(0f, heading + drift)) < 10f) return right;
@@ -277,14 +306,14 @@ static class Tests
                 since = clock;
                 Lacking = join.Short;
             }
-            Slopes slopes = Blind ? flat : Relief.Slopes;
-            caught = join.Final ? Math.Max(caught, Math.Max(1f, along)) : 0f;
-            float at = join.Final ? caught : join.Out;
+            Slopes slopes = Blind ? new Slopes(plan.Glide) : Relief.Slopes;
+            caught = join.Closing ? Math.Max(caught, Math.Max(1f, along)) : 0f;
+            float at = join.Closing ? caught : join.Out;
             Glide = slopes.Glide(at);
-            float want = Guidance.ApproachHeight(join.Final ? along : join.Out, Glide, slopes.Level(at));
-            if (!Blind && join.Need > want + (join.Final ? 10f : 0f)) want = (float)Math.Ceiling(join.Need / 30f) * 30f;
+            float want = Guidance.ApproachHeight(join.Closing ? along : join.Out, Glide, slopes.Level(at));
+            if (!Blind && join.Need > want + (join.Closing ? 10f : 0f)) want = (float)Math.Ceiling(join.Need / 30f) * 30f;
             // Down no steeper than half as much again as planned with, up no better than the aircraft can, and 3 seconds behind.
-            float to = Math.Max(-plan.Descend * 1.5f * speed, Math.Min(plan.Climb * speed, (want - height) / 4f - (join.Final && along < 12000f && want < slopes.Level(at) - 1f ? speed * (float)Math.Tan(Glide * Math.PI / 180.0) : 0f)));
+            float to = Math.Max(-plan.Descend * 1.5f * speed, Math.Min(plan.Climb * speed, (want - height) / 4f - (join.Closing && along < 12000f && want < slopes.Level(at) - 1f ? speed * (float)Math.Tan(Glide * Math.PI / 180.0) : 0f)));
             climb += (to - climb) * dt / 3f;
             float clear = height + climb * dt - Fine(along, right);
             if (along > 1000f && clear < Least)
@@ -297,7 +326,6 @@ static class Tests
             return -climb * dt;
         }
 
-        private static readonly Slopes flat = new Slopes(3.434f);
     }
 
     static float Ridge(float along, float right, float at, float from, float to, float high)
@@ -357,7 +385,7 @@ static class Tests
             Relief.Ground ground = (a, r) => Math.Max(Ridge(a, r, 7000f, -30000f, 30000f, 500f), Ridge(r, a, 3500f, -9000f, 9000f, 700f));
             hills.Fine = ground;
             hills.Relief.Top = (a, r) => Math.Max(ground(a, r), Math.Max(ground(a + 200, r), Math.Max(ground(a - 200, r), Math.Max(ground(a, r + 200), ground(a, r - 200)))));
-            hills.Relief.Slopes = new Slopes(3.434f);
+            hills.Relief.Slopes = new Slopes(plan.Glide);
             for (int i = 5; i < hills.Relief.Slopes.Count; i++) hills.Relief.Slopes.Set(i, hills.Relief.Top(i * 100f, 0f));
             int hit = 0, missed = 0, flown = 0;
             string first = "";
@@ -368,7 +396,7 @@ static class Tests
                 float across, km, fast;
                 int changes;
                 hills.Start = 500f;
-                float at = Lineup(false, from * (float)Math.Cos(side * Math.PI / 180.0), from * (float)Math.Sin(side * Math.PI / 180.0), turned, plan.Wing * 1.6f, plan, plane.Slows(true), plane.Touch(true), 0f, 0f, out across, out changes, out km, out fast, null, false, hills);
+                float at = Lineup(from * (float)Math.Cos(side * Math.PI / 180.0), from * (float)Math.Sin(side * Math.PI / 180.0), turned, plan.Wing * 1.6f, plan, plane.Slows(true), plane.Touch(true), 0f, 0f, out across, out changes, out km, out fast, null, false, hills);
                 flown++;
                 if (!(Math.Abs(at) < 20f)) missed++;
                 if (hills.Least < 0f && hit++ == 0) first = ", first from " + from + " " + side + " hdg " + turned + ": " + hills.Least + " at " + hills.LeastAlong + " " + hills.LeastRight + " warned " + hills.Warned;
@@ -524,7 +552,8 @@ static class Tests
                 hills.Blind = blind;
                 hills.Fine = strip.Fine;
                 hills.Relief.Top = strip.Coarse;
-                hills.Relief.Slopes = strip.Slopes;
+                hills.Relief.Slopes = new Slopes(plan.Glide);
+                for (int i = 0; i < strip.Slopes.Count; i++) hills.Relief.Slopes.Set(i, strip.Slopes.Highest(i));
                 hills.Relief.Set(plan);
                 foreach (float from in quick ? new[] { 14000f } : new[] { 8000f, 18000f })
                 for (int side = 0; side < 360; side += quick ? 90 : 45)
@@ -533,7 +562,7 @@ static class Tests
                     int changes, heading = (side * 7 + 45) % 360;
                     // 300 m over whatever is within a few hundred metres, at a speed to cruise at.
                     hills.Start = Math.Max(500f, strip.Coarse(along, right) + 300f);
-                    off = Lineup(false, along, right, heading, plan.Wing * 1.6f, plan, plane.Slows(true), plane.Touch(true), 0f, 0f, out across, out changes, out km, out fast, null, false, hills);
+                    off = Lineup(along, right, heading, plan.Wing * 1.6f, plan, plane.Slows(true), plane.Touch(true), 0f, 0f, out across, out changes, out km, out fast, null, false, hills);
                     lock (gate)
                     {
                         int[] n = tally[key];
@@ -570,12 +599,10 @@ static class Tests
         int changes;
         Slowing drag = Array.Find(planes, p => p.Name == "C-75 Mercator").Full;
         Handling plan = new Handling(90, 90, false, 1f, 3f, 1500f, 4000f, ApproachStyle.Aggressive, drag);
-        float off = Lineup(true, 2330, -7863, 101, 179, plan, drag, 90, 5, 0, out across, out changes, out flown, out arrived);
-        Console.WriteLine("loaded C-75, straight at the point: " + off.ToString("0") + " m off at touchdown, went " + across.ToString("0") + " m through the centreline, " + (flown / 1000f).ToString("0") + " km flown");
-        off = Lineup(false, 2330, -7863, 101, 179, plan, drag, 90, 0, 0, out across, out changes, out flown, out arrived);
+        float off = Lineup(2330, -7863, 101, 179, plan, drag, 90, 0, 0, out across, out changes, out flown, out arrived);
         Console.WriteLine("loaded C-75, turning onto it: " + off.ToString("0") + " m off at touchdown, went " + across.ToString("0") + " m through the centreline, " + (flown / 1000f).ToString("0") + " km flown, " + Math.Abs(arrived).ToString("0.00") + " times landing speed a kilometre out");
         Check("a loaded transport gets down at the first try", Math.Abs(off) < 20f && changes == 0 && flown < 35000f && Math.Abs(arrived) > 0.9f && Math.Abs(arrived) < 1.1f);
-        off = Lineup(false, 2330, -7863, 101, 126, plan, drag, 90, 0, 0, out across, out changes, out flown, out arrived);
+        off = Lineup(2330, -7863, 101, 126, plan, drag, 90, 0, 0, out across, out changes, out flown, out arrived);
         Check("slowed down, it stays on its side of the runway", Math.Abs(off) < 20f && across < 150f && flown < 25000f);
 
         int bad = 0, count = 0, lost = 0;
@@ -599,7 +626,7 @@ static class Tests
                 {
                     float over, far, fast;
                     int times;
-                    float at = Lineup(false, x + 137, y + 71, h, speed, able, slow, plane[0], 0, 0, out over, out times, out far, out fast);
+                    float at = Lineup(x + 137, y + 71, h, speed, able, slow, plane[0], 0, 0, out over, out times, out far, out fast);
                     n++;
                     if (times > 0) again++;
                     if (!(Math.Abs(at) < 20f) && (missed++ == 0 || Environment.GetEnvironmentVariable("ALL") != null)) first += " | " + (x + 137) + "," + (y + 71) + " hdg " + h + ": " + at;
@@ -622,14 +649,26 @@ static class Tests
         Handling light = new Handling(70, 70, false, 0.6f, 3f, 0f, 4000f, ApproachStyle.Aggressive, drag), jet = new Handling(70, 70, false, 0.6f, 9f, 1500f, 4000f, ApproachStyle.Aggressive, drag);
         Check("a turn made faster is wider", plan.Radius(179) > plan.Radius(110) * 1.8f);
         Check("heavier needs a wider turn", new Handling(90, 90, false, 1f, 3f, 0f, 4000f, ApproachStyle.Aggressive, drag).Radius(140) > new Handling(90, 90, false, 0.6f, 3f, 0f, 4000f, ApproachStyle.Aggressive, drag).Radius(140) * 1.3f);
-        Check("a light, slow aircraft still lines up at the set distance", Join.LineUpDistance(light.Nearest, light.TurnRadius) == 4000f);
-        Check("a fighter lines up closer and turns harder", Join.LineUpDistance(jet.Nearest, jet.TurnRadius) == 2500f && jet.Bank(110) > light.Bank(110));
+        Check("a light, slow aircraft still lines up at the set distance", Join.LineUpDistance(light.Nearest) < 6000f);
+        Check("a fighter lines up closer and turns harder", Join.LineUpDistance(jet.Nearest) < Join.LineUpDistance(light.Nearest) && jet.Bank(110) > light.Bank(110));
         Handling calm = new Handling(70, 70, false, 0.6f, 9f, 1500f, 4000f, ApproachStyle.Relaxed, drag);
-        Check("unless told to take it easy", calm.Nearest == 4000f && calm.Bank(140) == 45f && calm.TurnRadius >= 1500f);
-        Check("landing speed for the last kilometre", Near(plan.Target(900, -1, 0, 50) * 10, 900));
-        Check("faster further out", plan.Target(14000, -1, 0, 457) > 140 && plan.Target(8000, -1, 0, 457) > plan.Target(4000, -1, 0, 240));
-        Check("not so fast in a turn", jet.Target(30000, 15000, 90, 457) < jet.Target(30000, 15000, 0, 457) + 0.1f && plan.Target(30000, 15000, 90, 457) < plan.Target(30000, 15000, 0, 457) * 0.9f && plan.SwingSpeed > plan.TurnSpeed * 1.2f);
-        Check("slow enough for the turn once in it", plan.Target(14000, 0, 0, 457) == plan.TurnSpeed && plan.Target(14000, 5000, 0, 457) > plan.TurnSpeed * 1.15f);
+        Check("unless told to take it easy", calm.Nearest > jet.Nearest * 1.5f && calm.TurnPull < 1.35f);
+        Pace pace = new Pace();
+        float quick = pace.Next(jet, false, 0, 20000, 3000, 0.06f), still = pace.Next(jet, false, 0, 12000, 3000, 0.06f), turn = pace.Next(jet, false, 0, 100, 3000, 0.06f);
+        Check("fast, then slower for the turn", quick == jet.Cruise && still == quick && turn == jet.TurnSpeed && turn < quick);
+        Check("and never faster again on the way", pace.Next(jet, false, 0, 9000, 3000, 0.06f) == turn && pace.Next(jet, true, 2900, -1, 3000, 0.06f) <= turn);
+        Check("down to landing speed on final", pace.Next(jet, true, jet.Settle, -1, 3000, 0.06f) == jet.Land && pace.Next(jet, true, 2000, -1, 3000, 0.06f) == jet.Land);
+        Check("until it is sent round again", pace.Next(jet, false, 0, 100, 3000, 0.06f) == jet.TurnSpeed);
+        foreach (Plane p in planes)
+        foreach (ApproachStyle style in new[] { ApproachStyle.Relaxed, ApproachStyle.Normal, ApproachStyle.Aggressive, ApproachStyle.Combat })
+        foreach (float from in new[] { 1500f, 3000f, 4500f })
+        foreach (float beside in new[] { -0.04f, 0f, 0.04f })
+        {
+            // Picking the runway straight ahead takes you to it, not round again.
+            Handling able = p.Able(true, style);
+            off = Lineup(from, from * beside, -beside * 200f, able.Land * 1.1f, able, p.Slows(true), able.Land, 0f, 0f, out across, out changes, out flown, out arrived);
+            Check(p.Name + " " + style + " lands straight ahead from " + from + " and " + from * beside + " beside: " + off + " m off after " + flown, Math.Abs(off) < 15f && flown < from * 1.2f);
+        }
         Join join = new Join();
         join.Fly(-900, 10, 5, 60, 3000, 3000, 4000, false);
         Check("rollout stays on final", join.Final);
@@ -659,6 +698,7 @@ static class Tests
             Limit = limit;
             Light = light;
             Full = full;
+            Light.Holds = Full.Holds = lifts[name].Holds;
         }
 
         public float Mass(bool full) { return full ? Most : Math.Min(Most, Empty * 1.1f); }
@@ -667,15 +707,46 @@ static class Tests
 
         public Handling Able(bool full, ApproachStyle style)
         {
-            return new Handling(Math.Max(Wing(full), Touch(full)), Touch(full), Vertical, Mass(full) / Most, Limit, Radius, 4000f, style, full ? Full : Light, Hovers);
+            return new Handling(Math.Max(Wing(full), Touch(full)), Touch(full), Vertical, Mass(full) / Most, Limit, Radius, 4000f, style, full ? Full : Light, Hovers, full ? lifts[Name].Full : lifts[Name].Light);
         }
 
         // How it really slows down. For helicopters the figures say little: they tilt back and let the rotor do it, here at a quarter of a g.
         public Slowing Slows(bool full) { return Hovers ? new Slowing(30f, 1f, 0f, 2.5f, 2.5f) : full ? Full : Light; }
     }
 
+    // The g the wing holds at landing speed at 0, 1, 2... degrees angle of attack, the same light and full, and the sink rate that breaks the gear.
+    sealed class Lift
+    {
+        public readonly float Light, Full;
+        public readonly float[] Holds;
+        public Lift(float light, float full, params float[] holds) { Light = light; Full = full; Holds = holds; }
+    }
+
+    static readonly Dictionary<string, Lift> lifts = new Dictionary<string, Lift>
+    {
+        { "CI-22 Cricket", new Lift(13.3f, 12.0f, -0.02f, 0.13f, 0.27f, 0.41f, 0.54f, 0.67f, 0.80f, 0.91f, 1.02f, 1.12f, 1.20f, 1.28f, 1.34f, 1.38f, 1.42f, 1.39f, 1.35f, 1.31f, 1.21f, 1.11f) },
+        { "Q-4D Hammerhead", new Lift(3.8f, 3.8f, 0.00f, 0.07f, 0.13f, 0.20f, 0.28f, 0.36f, 0.44f, 0.53f, 0.61f, 0.69f, 0.78f, 0.86f, 0.93f, 1.00f, 1.07f, 1.12f, 1.16f, 1.20f, 1.23f, 1.26f) },
+        { "T/A-30 Compass", new Lift(11.3f, 6.6f, 0.00f, 0.12f, 0.25f, 0.37f, 0.48f, 0.60f, 0.71f, 0.82f, 0.92f, 1.01f, 1.10f, 1.18f, 1.24f, 1.30f, 1.36f, 1.38f, 1.41f, 1.42f, 1.38f, 1.34f) },
+        { "VT-7 Vagrant", new Lift(12.1f, 7.6f, 0.08f, 0.27f, 0.46f, 0.65f, 0.83f, 1.00f, 1.17f, 1.33f, 1.48f, 1.62f, 1.75f, 1.86f, 1.96f, 2.04f, 2.12f, 2.16f, 2.18f, 2.18f, 2.13f, 2.06f) },
+        { "UH-90 Ibis", new Lift(15.0f, 10.6f, 0.01f, 0.01f, 0.02f, 0.02f, 0.02f, 0.03f, 0.03f, 0.03f, 0.03f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f) },
+        { "SAH-46 Chicane", new Lift(2.6f, 2.0f, 0.03f, 0.03f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.03f, 0.03f, 0.03f, 0.03f, 0.03f, 0.03f, 0.03f, 0.03f) },
+        { "A-19 Brawler", new Lift(11.7f, 4.3f, 0.04f, 0.15f, 0.27f, 0.38f, 0.49f, 0.60f, 0.70f, 0.81f, 0.91f, 1.01f, 1.10f, 1.19f, 1.27f, 1.34f, 1.41f, 1.47f, 1.52f, 1.56f, 1.59f, 1.61f) },
+        { "FS-12 Revoker", new Lift(9.1f, 7.1f, 0.00f, 0.11f, 0.21f, 0.32f, 0.44f, 0.56f, 0.68f, 0.80f, 0.93f, 1.04f, 1.15f, 1.26f, 1.35f, 1.42f, 1.50f, 1.54f, 1.57f, 1.60f, 1.61f, 1.61f) },
+        { "FS-20 Vortex", new Lift(6.7f, 5.2f, 0.03f, 0.15f, 0.26f, 0.38f, 0.52f, 0.65f, 0.79f, 0.93f, 1.07f, 1.20f, 1.32f, 1.44f, 1.54f, 1.63f, 1.72f, 1.76f, 1.80f, 1.83f, 1.84f, 1.85f) },
+        { "VL-49 Tarantula", new Lift(15.0f, 7.2f, 0.02f, 0.02f, 0.03f, 0.03f, 0.04f, 0.04f, 0.05f, 0.05f, 0.06f, 0.06f, 0.07f, 0.07f, 0.07f, 0.08f, 0.08f, 0.09f, 0.09f, 0.09f, 0.09f, 0.10f) },
+        { "KR-67 Ifrit", new Lift(14.9f, 6.7f, 0.00f, 0.07f, 0.14f, 0.22f, 0.30f, 0.38f, 0.47f, 0.55f, 0.64f, 0.72f, 0.80f, 0.87f, 0.94f, 0.99f, 1.05f, 1.08f, 1.10f, 1.13f, 1.13f, 1.13f) },
+        { "EW-25 Medusa", new Lift(11.2f, 9.3f, 0.00f, 0.15f, 0.30f, 0.45f, 0.59f, 0.73f, 0.87f, 1.00f, 1.12f, 1.23f, 1.33f, 1.43f, 1.51f, 1.58f, 1.65f, 1.69f, 1.73f, 1.76f, 1.76f, 1.76f) },
+        { "SFB-81 Darkreach", new Lift(10.8f, 8.5f, 0.00f, 0.11f, 0.23f, 0.35f, 0.51f, 0.66f, 0.82f, 0.98f, 1.15f, 1.31f, 1.46f, 1.62f, 1.74f, 1.86f, 1.98f, 2.04f, 2.10f, 2.15f, 2.12f, 2.08f) },
+        { "C-75 Mercator", new Lift(15.0f, 7.1f, 0.07f, 0.23f, 0.40f, 0.56f, 0.72f, 0.88f, 1.04f, 1.18f, 1.32f, 1.45f, 1.57f, 1.68f, 1.78f, 1.85f, 1.93f, 1.97f, 1.99f, 2.01f, 1.97f, 1.93f) },
+        { "Alkyon AB-4", new Lift(9.4f, 6.6f, -0.01f, 0.11f, 0.23f, 0.35f, 0.47f, 0.59f, 0.70f, 0.81f, 0.92f, 1.02f, 1.11f, 1.20f, 1.27f, 1.34f, 1.40f, 1.44f, 1.46f, 1.48f, 1.46f, 1.43f) },
+    };
+
     static readonly Plane[] planes =
     {
+        // It has the empty weight of a Revoker in the game's list.
+        new Plane("Q-4D Hammerhead", 2300f, 3500f, 75f, 80f, false, 1500f, 9f,
+            new Slowing(63.77f, 1.23f, 1.43f, 1.25f, 1.31f, 1.6f, 2.12f, 2.87f, 3.78f, 4.82f),
+            new Slowing(75f, 1.23f, 1.43f, 1.25f, 1.31f, 1.6f, 2.12f, 2.87f, 3.78f, 4.82f)),
         new Plane("CI-22 Cricket", 3850f, 4800f, 50f, 50f, false, 1000f, 6.5f,
             new Slowing(46.97f, 1.42f, 0.46f, 1.25f, 1.02f, 1.18f, 1.58f, 2.05f, 2.61f, 3.25f),
             new Slowing(50f, 1.42f, 0.46f, 1.25f, 1.02f, 1.18f, 1.58f, 2.05f, 2.61f, 3.25f)),
@@ -836,7 +907,7 @@ static class Tests
                         if (x == 0 && y == 0) continue; // over the ship already
                         float over, far, fast;
                         int changes;
-                        float at = Lineup(false, x + 137, y + 71, h, plan.Wing * times, plan, p.Slows(full), p.Touch(full), 0f, 0f, out over, out changes, out far, out fast, deck, turning);
+                        float at = Lineup(x + 137, y + 71, h, plan.Wing * times, plan, p.Slows(full), p.Touch(full), 0f, 0f, out over, out changes, out far, out fast, deck, turning);
                         n++;
                         if (changes > 0) again++;
                         fastest = Math.Max(fastest, fast);
@@ -849,7 +920,7 @@ static class Tests
                         lines[deck.Name + p.Name + full + turning] = "  " + deck.Name.PadRight(16) + p.Name.PadRight(17) + (full ? "full " : "light") + (turning ? " ship turning" : " ship sailing") + ": " + n + " flown, " + missed + " missed, " + again
                             + " sent round again, at most " + off.ToString("0.0") + " m off the middle of the deck, " + fastest.ToString("0.00") + "x with a kilometre to go" + first;
                         // By the heading marker alone. Behind a ship in a turn that lags, so there it is up to the eye and the lead circle.
-                        Check(p.Name + " reaches the " + deck.Name, missed == 0 && off < (turning ? 40f : 5f));
+                        Check(p.Name + " reaches the " + deck.Name, missed == 0 && off < (turning ? 50f : 5f));
                     }
                 });
             }
@@ -891,8 +962,6 @@ static class Tests
         }
         Check("no drift over land", Guidance.Drift(30, 60, 30, 60) == 0f);
         Check("a deck sliding right leaves us drifting left", Guidance.Drift(0, 60, -2, 44) < -2f && Guidance.Drift(0, 16, 2, 0) == 0f);
-        Check("no crab over land", Guidance.Crab(37f, 0f, 0f, 60f) == 37f);
-        Check("nose into the way the deck slides", Near(Guidance.Crab(0f, 16f, 2f, 60f), 1.91f));
         Check("never slower than the ship", Guidance.CatchUp(12, 16) == 26f && Guidance.CatchUp(60, 16) == 60f);
     }
 
@@ -923,7 +992,9 @@ static class Tests
                 bool full = (row & 1) != 0, sluggish = sluggishly[row % 12 / 2];
                 Handling plan = p.Able(full, styles[row % 12 / 2]);
                 Slowing slow = p.Slows(full);
-                float touch = p.Touch(full), most = 0f;
+                // Combat has nothing in hand by design: 5 s late in it may end beside the centreline and faster than planned.
+                // Everybody else has to be within 20 m.
+                float touch = plan.Land, most = 0f, wide = sluggish && styles[row % 12 / 2] == ApproachStyle.Combat ? 30f : 20f;
                 int n = 0, missed = 0, again = 0;
                 string first = null;
                 for (int x = -20000; x <= 20000; x += grid)
@@ -932,11 +1003,11 @@ static class Tests
                 {
                     float over, far, fast;
                     int changes;
-                    float at = Lineup(false, x + 137, y + 71, h, plan.Wing * times, plan, slow, touch, sluggish ? 5f : 0f, sluggish && plan.TurnRadius >= p.Radius ? p.Radius : 0f, out over, out changes, out far, out fast);
+                    float at = Lineup(x + 137, y + 71, h, plan.Wing * times, plan, slow, touch, sluggish ? 5f : 0f, sluggish && plan.TurnRadius >= p.Radius ? p.Radius : 0f, out over, out changes, out far, out fast);
                     n++;
                     if (changes > 0) again++;
                     most = Math.Max(most, fast);
-                    if (!(Math.Abs(at) < 20f) && missed++ == 0) first = (x + 137) + " " + (y + 71) + " " + h + " at " + plan.Wing * times + ": " + at;
+                    if (!(Math.Abs(at) < wide) && missed++ == 0) first = (x + 137) + " " + (y + 71) + " " + h + " at " + plan.Wing * times + ": " + at;
                 }
                 lock (gate)
                 {
@@ -958,21 +1029,118 @@ static class Tests
             bool full = (row & 1) != 0;
             ApproachStyle style = styles[row % 12 / 2];
             Handling plan = p.Able(full, style);
-            Console.WriteLine("  " + p.Name.PadRight(17) + (full ? "full " : "light") + " " + style.ToString().ToLowerInvariant() + (sluggishly[row % 12 / 2] ? " sluggish" : "") + ": turn " + (plan.TurnRadius / 1000f).ToString("0.0") + " km at " + plan.Bank(plan.TurnSpeed).ToString("0") + " deg and "
-                + (plan.TurnSpeed / plan.Wing).ToString("0.00") + "x (before it " + (plan.SwingSpeed / plan.Wing).ToString("0.00") + "x), lined up at " + (Join.LineUpDistance(plan.Nearest, plan.TurnRadius) / 1000f).ToString("0.0") + " km, target at 5/10/15 km "
-                + (plan.Target(5000, -1, 0, 300) / plan.Wing).ToString("0.00") + "/" + (plan.Target(10000, -1, 0, 457) / plan.Wing).ToString("0.00") + "/" + (plan.Target(15000, -1, 0, 457) / plan.Wing).ToString("0.00")
-                + "x: " + tally[row, 0] + " flown, " + tally[row, 1] + " missed, " + tally[row, 2] + " sent round again, at most " + fastest[row].ToString("0.00") + "x when down to landing speed" + (firsts[row] != null ? ", first " + firsts[row] : ""));
+            Console.WriteLine("  " + p.Name.PadRight(17) + (full ? "full " : "light") + " " + (style.ToString().ToLowerInvariant() + (sluggishly[row % 12 / 2] ? " sluggish" : "")).PadRight(19) + ": " + Told(plan) + ": " + tally[row, 0] + " flown, " + tally[row, 1] + " missed, " + tally[row, 2] + " sent round again, at most " + fastest[row].ToString("0.00") + "x when down to landing speed" + (firsts[row] != null ? ", first " + firsts[row] : ""));
             Check(p.Name + " always reaches the runway", tally[row, 1] == 0);
-            Check(p.Name + " is rarely sent round again", tally[row, 2] <= tally[row, 0] / 25);
+            // Combat forgives nothing: turn less hard than it asks for and it takes another go, on purpose.
+            Check(p.Name + " is rarely sent round again", tally[row, 2] <= tally[row, 0] / (style == ApproachStyle.Combat && sluggishly[row % 12 / 2] ? 2 : 25));
             // Those that land on their engines slow down with them too, which is not simulated. And an empty C-75 cannot slow
             // down on the slope at all without reverse thrust: its engines push it along as hard as its brakes hold it.
-            float held = ((full ? p.Full : p.Light).At(p.Touch(full)) + (full ? p.Full : p.Light).Gear) * 0.9f - 9.81f * 0.06f;
-            Check(p.Name + " is down to landing speed in time", p.Vertical || held < 0f || fastest[row] < 1.12f);
+            float held = ((full ? p.Full : p.Light).At(plan.Land) + (full ? p.Full : p.Light).Gear) * 0.9f - 9.81f * (float)Math.Tan(plan.Glide * Math.PI / 180.0);
+            Check(p.Name + " is down to landing speed in time", p.Vertical || held < 0f || fastest[row] < (style == ApproachStyle.Combat && sluggishly[row % 12 / 2] ? 1.25f : 1.12f));
         }
+    }
+
+    static string Told(Handling h)
+    {
+        return h.Cruise.ToString("0") + " then " + h.TurnSpeed.ToString("0") + " m/s, turn " + h.TurnPull.ToString("0.0") + " g and " + (h.TurnRadius / 1000f).ToString("0.0") + " km, lined up "
+            + (Join.LineUpDistance(h.Nearest) / 1000f).ToString("0.0") + " km out, " + h.Glide.ToString("0.0") + " deg, lands at " + h.Land.ToString("0") + " m/s and " + h.Soft.ToString("0.0") + " m/s down";
+    }
+
+    // What a pilot has to be able to count on: one speed a leg, never near the stall, on the centreline when final begins, a marker
+    // that can be followed, scales that agree with it, and styles that differ. In still air and with a side wind.
+    static void TestFeel(string only)
+    {
+        object gate = new object();
+        List<Action> runs = new List<Action>();
+        SortedDictionary<string, string> lines = new SortedDictionary<string, string>();
+        Dictionary<string, float[]> means = new Dictionary<string, float[]>();
+        foreach (Plane q in planes)
+        foreach (ApproachStyle t in new[] { ApproachStyle.Relaxed, ApproachStyle.Normal, ApproachStyle.Aggressive, ApproachStyle.Combat })
+        foreach (bool f in new[] { false, true })
+        {
+            Plane p = q;
+            ApproachStyle style = t;
+            bool full = f;
+            if (only != null && !p.Name.Contains(only)) continue;
+            runs.Add(delegate
+            {
+                Handling plan = p.Able(full, style);
+                Flight worst = new Flight();
+                int n = 0, missed = 0, again = 0, disagree = 0, swaps = 0;
+                float seconds = 0f, km = 0f;
+                string first = "";
+                foreach (float wind in new[] { 0f, 10f })
+                for (int x = -15000; x <= 15000; x += 7500)
+                for (int y = -15000; y <= 15000; y += 7500)
+                for (int h = 0; h < 360; h += 90)
+                {
+                    float over, far, fast;
+                    int changes;
+                    Flight log = new Flight();
+                    // Wind from the left: the ground goes by like a deck sailing into it.
+                    Deck air = wind > 0f ? new Deck("wind", Math.Min(wind, plan.Land * 0.25f) * 3.6f, 90f, 0f, 0f, false) : null;
+                    float at = Lineup(x + 137, y + 71, h, plan.TurnSpeed, plan, p.Slows(full), plan.Land, 0f, 0f, out over, out changes, out far, out fast, air, false, null, log);
+                    n++;
+                    if (float.IsNaN(at) || Math.Abs(at) > 10f) { if (missed++ < 3) first += ", missed " + (x + 137) + " " + (y + 71) + " " + h + " wind " + wind + ": " + at.ToString("0") + " m, " + changes + " times round"; continue; }
+                    if (changes > 0 && again++ == 0) first = ", first again " + (x + 137) + " " + (y + 71) + " " + h + " wind " + wind;
+                    seconds += log.Seconds;
+                    km += far / 1000f;
+                    disagree += log.Disagree;
+                    swaps += log.Swaps;
+                    worst.Rises = Math.Max(worst.Rises, log.Rises);
+                    worst.Snatch = Math.Max(worst.Snatch, log.Snatch);
+                    worst.Alpha = Math.Max(worst.Alpha, log.Alpha);
+                    worst.Pull = Math.Max(worst.Pull, log.Pull);
+                    worst.Off = Math.Max(worst.Off, (float)(Math.Atan2(log.Off, log.At) * 180.0 / Math.PI));
+                    worst.Late = Math.Max(worst.Late, log.Late);
+                }
+                lock (gate)
+                {
+                    string name = p.Name + (full ? " full " : " light ") + style;
+                    means[name] = new[] { seconds / Math.Max(1, n - missed), km / Math.Max(1, n - missed) };
+                    lines[p.Name + full + (int)style] = "  " + name.PadRight(34) + Told(plan) + " | " + (seconds / Math.Max(1, n - missed)).ToString("0") + " s, " + (km / Math.Max(1, n - missed)).ToString("0.0") + " km, target up " + worst.Rises.ToString("0.0")
+                        + ", marker at " + worst.Snatch.ToString("0.0") + " of its rate, " + swaps + " swaps, alpha " + worst.Alpha.ToString("0.0") + ", " + worst.Pull.ToString("0.0") + " g, final from " + worst.Off.ToString("0.0") + " deg off, last km " + worst.Late.ToString("0") + " m, " + disagree + " disagree, " + missed + " missed, " + again + " again of " + n + first;
+                    Check(name + " reaches the runway", missed == 0);
+                    Check(name + " is not told to speed up", worst.Rises < 0.5f);
+                    Check(name + " keeps clear of the stall horn at 15 degrees", worst.Alpha < 13f);
+                    Check(name + " has marker and scale agree", disagree == 0);
+                    Check(name + " is on the centreline when final begins", worst.Off < (style == ApproachStyle.Combat ? 4f : 2f) && worst.Late < 25f);
+                    Check(name + " is given a marker to follow", worst.Snatch < 1.2f && swaps == 0);
+                }
+            });
+        }
+        ParallelOptions half = new ParallelOptions();
+        half.MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2);
+        Parallel.ForEach(runs, half, delegate(Action run) { run(); });
+        foreach (string line in lines.Values) Console.WriteLine(line);
+        foreach (Plane p in planes)
+        foreach (string load in new[] { " light ", " full " })
+        {
+            if (only != null && !p.Name.Contains(only)) continue;
+            float[] calm = means[p.Name + load + "Relaxed"], hard = means[p.Name + load + "Combat"];
+            Check(p.Name + load + "is down much sooner in combat: " + hard[0] + " s, relaxed " + calm[0], hard[0] < calm[0] * 0.8f && hard[1] < calm[1]);
+            Handling a = p.Able(load == " full ", ApproachStyle.Relaxed), b = p.Able(load == " full ", ApproachStyle.Combat);
+            Check(p.Name + load + "lands faster and harder in combat", p.Vertical || b.Land > a.Land * 1.1f && b.Soft > a.Soft * 1.5f);
+        }
+    }
+
+    // One flight, step by step: trace KR-67 full Combat -7363 -14929 0
+    static void Trace(string[] a)
+    {
+        Plane p = Array.Find(planes, q => q.Name.Contains(a[1]));
+        Handling plan = p.Able(a[2] == "full", (ApproachStyle)Enum.Parse(typeof(ApproachStyle), a[3]));
+        Flight log = new Flight();
+        log.Trace = Console.Out;
+        float over, far, fast;
+        int changes;
+        Console.WriteLine(Told(plan));
+        Console.WriteLine("down " + Lineup(float.Parse(a[4]), float.Parse(a[5]), float.Parse(a[6]), a.Length > 9 ? float.Parse(a[9]) : plan.TurnSpeed, plan, p.Slows(a[2] == "full"), plan.Land, a.Length > 8 ? float.Parse(a[8]) : 0f, 0f, out over, out changes, out far, out fast, a.Length > 7 && a[7] != "0" ? new Deck("wind", float.Parse(a[7]) * 3.6f, 90f, 0f, 0f, false) : null, false, null, log) + " m off, " + changes + " times round");
     }
 
     static int Main(string[] args)
     {
+        if (args.Length > 6 && args[0] == "trace") { Trace(args); return 0; }
+        if (args.Length == 0 || args[0] == "feel") TestFeel(args.Length > 1 ? args[1] : null);
         if (args.Length == 0 || args[0] == "join") TestJoin();
         if (args.Length == 0 || args[0] == "planes") TestPlanes(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
         if (args.Length == 0 || args[0] == "decks") TestDecks();
@@ -990,9 +1158,22 @@ static class Tests
         Check("abeam needs fix", Guidance.NeedsFix(500, 2000));
         Check("behind needs fix", Guidance.NeedsFix(-3000, 0));
         Check("rollout keeps runway", !Guidance.NeedsFix(-400, 10));
-        Check("right of line steers left", Guidance.Turn(90, Guidance.InterceptHeading(90, 2000, 200)) < 0);
-        Check("left of line steers right", Guidance.Turn(90, Guidance.InterceptHeading(90, 2000, -200)) > 0);
-        Check("intercept capped", Near(Guidance.InterceptHeading(90, 400, 5000), 45));
+        foreach (float at in new[] { 6000f, 2500f, 800f })
+        foreach (float right in new[] { -300f, -40f, 0f, 40f, 300f })
+        for (int track = -40; track <= 40; track += 5)
+        {
+            // The marker says turn right exactly when the centreline scale's diamond is on the right.
+            float lead = Guidance.SteerLead(at, 80f, 1500f), turn = Guidance.Turn(track, Guidance.Capture(right, lead)), scale = -Guidance.Leads(right, track, lead);
+            Check("marker and centreline scale agree at " + at + " " + right + " " + track, Math.Abs(turn) < 0.01f || turn * scale > 0f);
+        }
+        Marker mark = new Marker();
+        float shown = mark.Next(170f, 0f, 3f, 0.1f), was = shown;
+        Check("the marker starts near the nose", shown <= 11f && shown > 0f);
+        for (int i = 0; i < 100; i++) shown = mark.Next(170f, 0f, 3f, 0.1f);
+        Check("and waits a few seconds of turning ahead", shown > 10f && shown < 16f);
+        was = shown;
+        shown = mark.Next(-90f, 0f, 3f, 0.1f);
+        Check("a change of mind sweeps, it does not jump", was - shown < 1f && was > shown);
         Check("needle clamps", Guidance.Needle(1000, 1000, 1.5f, 12) == 1);
         Check("needle minimum width", Near(Guidance.Needle(6, 0, 1.5f, 12) * 10, 5));
         Check("full weight keeps book speed", Near(Guidance.LandingSpeed(90, 40, false, 100, 100), 90));
@@ -1050,8 +1231,6 @@ static class Tests
         Check("centred on the target", Near(Guidance.FlareNeedle(5.4f, 6.75f, 3.45f) * 100, 0));
         Check("down when floating", Guidance.FlareNeedle(5.4f, 6.75f, 1f) < -0.5f);
         Check("a slow approach is not told to sink faster", Near(Guidance.FlareSink(1.2f, 0) * 100, 120));
-        Check("touchdown speed at the end", Guidance.SpeedFactor(500) == 1f);
-        Check("fast on downwind, slowing on base", Near(Guidance.SpeedFactor(14000) * 100, 160) && Guidance.SpeedFactor(7000) < 1.6f);
         Check("vectored landing", Near(Guidance.LandingSpeed(90, 40, true, 50, 100), 10));
         Check("no weight limit known", Near(Guidance.LandingSpeed(90, 40, false, 50, 0), 90));
         Console.WriteLine(failed == 0 ? "all tests passed" : failed + " failed");

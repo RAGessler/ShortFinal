@@ -39,6 +39,7 @@ namespace ShortFinal
         private readonly float[] rate; // m/s2 in level flight at 1, 1.4, 1.8... times landing speed
         public readonly float Gear;    // what the wheels add at landing speed, m/s2
         public readonly float Load;    // the most g the wing gives at landing speed
+        public float[] Holds;          // the g it gives there at 0, 1, 2... degrees angle of attack
 
         public Slowing(float landing, float load, float gear, params float[] rate)
         {
@@ -71,7 +72,15 @@ namespace ShortFinal
                 Forces(parts, angle, landing, out lift, out drag);
                 most = Math.Max(most, lift / (mass * 9.81f));
             }
-            return new Slowing(landing, most, 0.25f * pressure * gear / mass, rate);
+            float[] holds = new float[20];
+            for (int i = 0; i < holds.Length; i++)
+            {
+                Forces(parts, (float)(i * Math.PI / 180.0), landing, out lift, out drag);
+                holds[i] = lift / (mass * 9.81f);
+            }
+            Slowing s = new Slowing(landing, most, 0.25f * pressure * gear / mass, rate);
+            s.Holds = holds;
+            return s;
         }
 
         // What the wheels add at this speed.
@@ -101,6 +110,33 @@ namespace ShortFinal
             return i == rate.Length - 1 ? rate[i] : rate[i] + (rate[i + 1] - rate[i]) * (at - i);
         }
 
+        // The g the wing holds at landing speed at that angle of attack, in degrees. The game's stall horn sounds at 15.
+        public float HoldsAt(float angle)
+        {
+            if (Holds == null || Holds.Length < 2) return Load * Math.Min(1f, angle / 16f);
+            int i = (int)Math.Max(0f, Math.Min(Holds.Length - 2, angle));
+            return Math.Max(0.05f, Holds[i] + (Holds[i + 1] - Holds[i]) * Math.Min(1f, angle - i));
+        }
+
+        // The slowest that carries so many g without going past that angle of attack.
+        public float SpeedFor(float g, float angle)
+        {
+            return landing * (float)Math.Sqrt(g / HoldsAt(angle));
+        }
+
+        // Metres it takes to get from one speed down to another, as From counts them.
+        public float Distance(float from, float to, float grade, float wheels, float trust)
+        {
+            float speed = to, done = 0f;
+            for (; speed < from && done < 30000f; done += 100f)
+            {
+                float rate = At(speed);
+                if (done < wheels) rate += Wheels(speed);
+                speed = (float)Math.Sqrt(speed * speed + 200f * Math.Max(0.1f, rate * trust - 9.81f * grade));
+            }
+            return done;
+        }
+
         // The fastest to be going now, to be down to a speed that many metres on. Some of it is kept in hand.
         // grade: metres down per metre flown, which costs braking. wheels: over how much of the end of it they are out.
         // trust: how much of the braking to count on.
@@ -117,49 +153,71 @@ namespace ShortFinal
         }
     }
 
-    // How hard to fly the way in, gentlest first.
+    // How soon to be on the ground, gentlest first.
     public enum ApproachStyle { Relaxed, Normal, Aggressive, Combat }
 
     // What this aircraft can do at this weight, and so how to plan its way in.
+    //
+    // There are three speeds and no more: one until the turn onto final, one for that turn, and a single slowing down on
+    // final to the speed to land with. Every one keeps the wing well clear of a stall, whatever the listed landing speed:
+    // some fighters hang on 13 degrees angle of attack there, with the stall horn at 15.
     public sealed class Handling
     {
-        private readonly float touch, load, limit, floor;
+        private const float Gravity = 9.81f;
+        private readonly float load, limit, floor;
         private readonly bool hovers;
         private readonly ApproachStyle style;
+        public ApproachStyle Style { get { return style; } }
         private readonly int kind;        // 0 heavy, 1 in between, 2 fighter
         private readonly Slowing slowing;
+        private readonly float most;      // g to plan turns with
         public readonly bool Vertical;    // lands on its engines
-        public readonly float Wing;       // landing speed on the wing
-        public readonly float Top;        // no point in planning faster than this
-        public readonly float TurnSpeed;  // for the turn onto final
-        public readonly float TurnRadius; // of that turn
-        public readonly float SwingSpeed; // for any other turn
+        public readonly float Wing;       // listed landing speed on the wing
+        public readonly float Slow;       // the slowest to fly on the wing with room for a flare
+        public readonly float Land;       // to cross the threshold with
+        public readonly float TurnSpeed;  // for the turn onto final and anything near it
+        public readonly float Cruise;     // before that
+        public readonly float TurnRadius; // of the turn onto final
         public readonly float Nearest;    // line up at least this far out
-        public readonly float Settle;     // metres before touchdown to be at landing speed
+        public readonly float Settle;     // metres before touchdown to be down to Land
         public readonly float Clear;      // metres to keep above hills on the way in
         public readonly float Climb, Descend; // metres up and down per metre flown, to plan heights with
+        public readonly float Glide;      // degrees, with no hills in the way
+        public readonly float Aim;        // seconds ahead to steer at the centreline: the less, the tighter
+        public readonly float Soft, Ease; // sink rate to touch down with, m/s, and over how many seconds to get there
 
-        // Degrees of bank with fuel and weapons light, and full: heavy, in between, fighter.
-        private static readonly float[][] Banks =
-        {
-            new[] { 45f, 30f, 45f, 30f, 45f, 30f },
-            new[] { 45f, 32f, 50f, 38f, 52f, 42f },
-            new[] { 45f, 35f, 55f, 45f, 60f, 50f },
-            new[] { 50f, 40f, 62f, 52f, 70f, 60f },
-        };
+        // By style, gentlest first.
+        private static readonly float[] Angles = { 8f, 9f, 10f, 12f };           // angle of attack to turn with, degrees
+        private static readonly float[] Paces = { 1.35f, 1.45f, 1.6f, 1.75f };   // times Slow, round the turns
+        private static readonly float[] Rushes = { 1f, 1f, 1.25f, 1.5f };        // times that, before them
+        private static readonly float[] Lands = { 1f, 1.03f, 1.08f, 1.15f };     // times Slow, over the threshold
+        private static readonly float[] Finals = { 1.5f, 1.1f, 0.75f, 0.35f };   // times the setting
+        private static readonly float[] Heavies = { 1.5f, 1.2f, 0.95f, 0.6f };   // the same for heavy aircraft
+        private static readonly float[] Settles = { 20f, 14f, 9f, 3f };          // seconds
+        private static readonly float[] Trusts = { 0.6f, 0.7f, 0.8f, 0.95f };    // share of the braking to count on
+        private static readonly float[] Glides = { 3f, 3.434f, 4f, 4.5f };
+        private static readonly float[] Softs = { 1f, 1.5f, 2f, 4.5f };
+        private static readonly float[] Harms = { 0.4f, 0.45f, 0.55f, 0.65f };   // share of what breaks the gear
+        private static readonly float[] Eases = { 3.5f, 2.5f, 2.2f, 1.8f };
+        private static readonly float[] Aims = { 6f, 5f, 5f, 4f };
+        private static readonly float[] Clears = { 200f, 150f, 100f, 70f };
 
-        // Share of the line-up distance in the settings, the same way.
-        private static readonly float[][] Distances =
+        // The g to turn with, light and full: heavy, in between, fighter.
+        private static readonly float[][] Pulls =
         {
-            new[] { 1f, 1f, 1f }, new[] { 1f, 1f, 0.8f }, new[] { 1f, 1f, 0.625f }, new[] { 0.85f, 0.7f, 0.45f },
+            new[] { 1.2f, 1.15f, 1.2f, 1.15f, 1.3f, 1.2f },
+            new[] { 1.35f, 1.2f, 1.5f, 1.3f, 1.8f, 1.5f },
+            new[] { 1.5f, 1.3f, 2f, 1.6f, 2.5f, 2f },
+            new[] { 1.8f, 1.5f, 2.6f, 2.1f, 3.5f, 2.8f },
         };
 
         // touch: speed to arrive with, lower than wing for those that land on their engines. load: share of the maximum weight.
         // limit: the most g the airframe takes. floor: the game's own turning radius. nearest: the setting.
-        // hovers: a helicopter, held up by its rotors.
-        public Handling(float wing, float touch, bool vertical, float load, float limit, float floor, float nearest, ApproachStyle style, Slowing slowing, bool hovers = false)
+        // hovers: a helicopter, held up by its rotors. breaks: the sink rate that breaks its gear, 0 if unknown. strip: metres of runway, 0 if unknown.
+        public Handling(float wing, float touch, bool vertical, float load, float limit, float floor, float nearest, ApproachStyle style, Slowing slowing,
+            bool hovers = false, float breaks = 0f, float strip = 0f)
         {
-            this.touch = touch;
+            int s = (int)style;
             Vertical = vertical;
             this.hovers = hovers;
             this.load = load;
@@ -168,49 +226,96 @@ namespace ShortFinal
             this.style = style;
             this.slowing = slowing;
             Wing = Math.Max(1f, wing);
-            Top = Math.Max(Wing * 2f, 150f);
             kind = limit >= 7f ? 2 : limit >= 5.5f ? 1 : 0;
-            Nearest = nearest * Distances[(int)style][kind]; // for the usual 4 km, fighters get 2.5 when aggressive and 1.8 in combat
-            bool combat = style == ApproachStyle.Combat;
-            Settle = combat ? 600f : 1000f;
-            Clear = style == ApproachStyle.Relaxed ? 200f : style == ApproachStyle.Normal ? 150f : combat ? 70f : 100f;
-            Climb = kind == 2 ? 0.15f : kind == 1 || hovers ? 0.12f : 0.07f;
-            Descend = combat ? 0.12f : style == ApproachStyle.Aggressive ? 0.09f : 0.07f;
-            float quickest = combat ? 1.6f : 1.4f; // for the turn onto final, in landing speeds
+            float full = Math.Max(0f, Math.Min(1f, (load - 0.6f) / 0.4f));
+            most = Pulls[s][kind * 2] + (Pulls[s][kind * 2 + 1] - Pulls[s][kind * 2]) * full;
+            Slow = hovers ? Math.Max(Wing, 35f) : Math.Max(Wing, Math.Min(Wing * 1.4f, slowing.SpeedFor(1f, 11.5f)));
 
-            // The turn ends at the line-up point, so it is flown at what can still be lost from about half way round it.
-            // How far out that is depends on the turn in return; this settles in a few goes.
-            TurnSpeed = Wing * 1.1f;
-            for (int i = 0; i < 4; i++)
-            {
-                TurnRadius = Radius(Math.Max(Wing * 1.3f, TurnSpeed)); // some room for arriving a little fast
-                float from = Join.LineUpDistance(Nearest, TurnRadius) + TurnRadius * 0.8f;
-                TurnSpeed = Math.Max(Wing * 1.1f, Math.Min(Wing * quickest, Arrive(from, 0.05f)));
-            }
-            // Going round further out can be faster, but not so fast that it takes half the map.
-            SwingSpeed = TurnSpeed;
-            while (SwingSpeed < Top && Radius(SwingSpeed + 2f) <= Math.Max(2000f, TurnRadius * 1.4f)) SwingSpeed += 2f;
+            // Landing fast takes runway: no faster than it can still be stopped from, at 3 m/s2 after the touchdown point.
+            Land = vertical ? touch : Slow * Lands[s];
+            if (!vertical && strip > 0f) Land = Math.Max(Slow, Math.Min(Land, (float)Math.Sqrt(6f * Math.Max(0f, strip - 350f))));
+            // Hard landings are for legs that take it, with a good margin. Big aircraft answer too slowly for a firm one on purpose.
+            Soft = Math.Min(Softs[s], breaks > 0f ? breaks * Harms[s] : 2.5f);
+            if (kind == 0) Soft = Math.Min(Soft, 2.2f);
+            Ease = Eases[s];
+            Settle = Settles[s] * Math.Max(vertical ? 5f : 20f, Land);
+            Aim = Aims[s];
+            Clear = Clears[s];
+            Climb = kind == 2 ? 0.15f : kind == 1 || hovers ? 0.12f : 0.07f;
+            Descend = style == ApproachStyle.Combat ? 0.12f : style == ApproachStyle.Aggressive ? 0.09f : 0.07f;
+
+            // Steeper only for those that can still slow down on it.
+            // A rotor with the power off takes only so much out of a helicopter: coming down steeper leaves nothing to slow down with.
+            Glide = hovers ? Math.Min(3.434f, Glides[s]) : Glides[s];
+            jets = Math.Min(1.8f, 0.7f + 0.3f * (slowing.At(Slow * 1.3f) + slowing.Wheels(Slow * 1.3f)));
+            float trust = Trusts[s];
+            float slowest = vertical ? Slow : Land;
+            if (!hovers)
+                while (Glide > 3.434f && (slowing.At(slowest) + slowing.Wheels(slowest)) * trust - Gravity * Grade(Glide) < 0.5f) Glide = Math.Max(3.434f, Glide - 0.1f);
+
+            // Slow aircraft don't need as many kilometres for as many seconds.
+            float usual = nearest * (kind == 0 ? Heavies[s] : Finals[s]) * Math.Max(0.6f, Math.Min(1f, Slow / 75f)), longest = usual * 1.5f;
+            // Combat is as short as it can be flown at all, with nothing in hand: whoever comes out of that turn wrong goes round again.
+            bool combat = style == ApproachStyle.Combat;
+            usual = combat ? Math.Min(usual, Land * 10f) : Math.Max(usual, Land * 22f);
+            longest = Math.Max(longest, usual);
+            float least = Math.Max(Slow * 1.2f, hovers ? 0f : slowing.SpeedFor(1.15f, Angles[s]));
+            float pace = Math.Max(Slow * Paces[s], hovers ? 0f : Math.Min(Slow * 1.9f, slowing.SpeedFor(most, Angles[s])));
+            // One that cannot slow down in that distance gets a longer final, and only if that isn't enough a slower turn.
+            while (pace > least && Settle + Slowed(pace) > longest) pace = Math.Max(least, pace - 1f);
+            TurnSpeed = pace;
+            TurnRadius = Radius(pace);
+            Nearest = Math.Max(combat ? Math.Max(TurnRadius * 0.8f, TurnSpeed * 13f) : TurnRadius * 1.4f, Math.Max(usual, Math.Min(longest, Settle + Slowed(pace))));
+            // Rushing in is only for those that can lose it again: an EW-25 hardly slows down on its wing and came round the turn far too fast.
+            float rush = hovers ? pace : Math.Max(pace, Math.Min(pace * Rushes[s], 220f));
+            while (rush > pace && slowing.Distance(rush, pace, 0f, 0f, 0.7f) > 4500f) rush = Math.Max(pace, rush - 2f);
+            Cruise = rush;
         }
 
-        // Degrees to plan turns with: by what the airframe is built for, less when full, and never more than the wing
-        // can hold up at that speed with a fifth in hand.
+        private static float Grade(float degrees) { return (float)Math.Tan(degrees * Math.PI / 180.0); }
+
+        // Metres of final it takes from that speed down to landing speed.
+        private float Slowed(float from)
+        {
+            if (Vertical) return Math.Max(0f, (from * from - Land * Land) / (2f * Engines(Grade(Glide))));
+            return slowing.Distance(from, Land, Grade(Glide), Wheels, Trusts[(int)style]);
+        }
+
+        // Those that land on their engines also brake with them, or by leaning back, which the drag knows nothing about. m/s2.
+        // For helicopters from flying a SAH-46 down with no power: 1.5 in level flight, and the way down comes off that.
+        private float Engines(float slope) { return hovers ? Math.Max(0.3f, (1.5f - Gravity * slope) * Math.Min(0.9f, Trusts[(int)style])) : jets; }
+        private readonly float jets; // the same for a jump jet: nozzles turned down brake, but lift as well, so it takes some drag of its own
+
+        // The g to plan turns with at that speed: what the style asks for, and never more than the wing has well below the stall.
+        public float Pull(float speed)
+        {
+            float g = most;
+            if (!hovers) g = Math.Min(g, slowing.HoldsAt(Angles[(int)style]) * speed * speed / (Wing * Wing));
+            return Math.Max(1.1f, g);
+        }
+
+        // Of the turn onto final, for the display.
+        public float TurnPull { get { return Pull(TurnSpeed); } }
+
         public float Bank(float speed)
         {
-            float[] banks = Banks[limit > 0f ? (int)style : 0];
-            float light = banks[kind * 2], full = banks[kind * 2 + 1];
-            float bank = light - (light - full) * Math.Max(0f, Math.Min(1f, (load - 0.6f) / 0.4f));
-            double lift = slowing.Load * 0.8 * speed * speed / (Wing * Wing);
-            return Math.Max(25f, Math.Min(bank, lift > 1.0 ? (float)(Math.Acos(1.0 / lift) * 180.0 / Math.PI) : 0f));
+            return (float)(Math.Acos(1.0 / Pull(speed)) * 180.0 / Math.PI);
         }
 
-        // A tenth wider than that, for flying it by hand.
+        // Wider than that by a bit, for flying it by hand.
         public float Radius(float speed)
         {
-            speed = Math.Max(Wing, Math.Min(Top, speed));
-            float radius = (float)(speed * speed / (9.81 * Math.Tan(Bank(speed) * Math.PI / 180.0))) * 1.1f;
-            // Fighters are asked for more than the game's own pilots do with them, in combat everything but the heavies is.
-            bool own = kind == 2 && style >= ApproachStyle.Normal || kind == 1 && style == ApproachStyle.Combat;
-            return Math.Max(style == ApproachStyle.Combat ? 450f : 600f, Math.Max(own ? 0f : Math.Min(floor, 4000f), radius));
+            speed = Math.Max(Wing, speed);
+            double g = Pull(speed);
+            float radius = (float)(speed * speed / (Gravity * Math.Sqrt(g * g - 1.0))) * (style == ApproachStyle.Combat ? 1.08f : 1.15f);
+            return Math.Max(400f, Math.Max(kind == 0 && !hovers && style != ApproachStyle.Combat ? Math.Min(floor, 4000f) : 0f, radius));
+        }
+
+        // Degrees a second round that turn.
+        public float Rate(float speed)
+        {
+            double g = Pull(speed);
+            return (float)(Gravity * Math.Sqrt(g * g - 1.0) / Math.Max(20f, speed) * 180.0 / Math.PI);
         }
 
         // For the turn we are in. Told to speed up, we will be going faster before it is over.
@@ -219,36 +324,85 @@ namespace ShortFinal
             return Radius(Math.Max(speed, Math.Min(target, speed + 20f)));
         }
 
-        // The fastest to be going this far from the touchdown point, to be at landing speed in time.
+        // The fastest to be going this far from the touchdown point, to be down to landing speed in time.
         public float Arrive(float remaining, float grade)
         {
-            // Those that land on their engines also brake with them, which the drag knows nothing about.
-            bool combat = style == ApproachStyle.Combat; // twice landing speed until 6 km out instead of 1.6 times until 10
-            float early = combat ? Math.Max(0f, Math.Min(1f, (remaining - Settle) / 5400f)) : (Guidance.SpeedFactor(remaining) - 1f) / 0.6f;
-            float vectored = touch + (Wing * (combat ? 2f : 1.6f) - touch) * early;
-            if (hovers) return vectored; // and a helicopter has no wings to work it out from
-            float speed = slowing.From(touch, remaining - Settle, grade, 2000f, combat ? 0.93f : 0.85f);
-            return Vertical ? Math.Max(speed, vectored) : speed;
+            float left = Math.Max(0f, remaining - Settle);
+            float engines = Vertical ? (float)Math.Sqrt(Land * Land + 2f * Engines(grade) * left) : 0f;
+            return hovers ? engines : Math.Max(engines, slowing.From(Land, left, grade, Wheels, Trusts[(int)style]));
         }
 
         // Going too fast to be slow enough in time from this far out.
         // slope: of the glide path, metres down per metre flown.
         public bool TooFast(float speed, float along, float slope = 0.06f)
         {
-            return speed > Arrive(along, slope) * 1.08f;
+            return speed > Math.Max(TurnSpeed, Arrive(along, slope)) * 1.08f && speed > Arrive(along, slope) * 1.08f;
         }
 
-        // Speed to fly now. toTurn: metres to the turn onto final, 0 in it, less than 0 when it is behind us.
-        // turning: degrees left of the turn before that.
-        // height: metres above the touchdown point, still to come down.
-        public float Target(float remaining, float toTurn, float turning, float height, float slope = 0.06f)
+        private const float Wheels = 2000f; // metres of slowing down that count on their drag
+
+        // Where the landing gear has to be out by, metres before touchdown: from there on slowing down counts on it.
+        public float WheelsBy { get { return Settle + (Vertical ? 1200f : Wheels); } }
+
+        // Metres to get from Cruise down to TurnSpeed in, and a few seconds to notice.
+        public float SlowBy
         {
-            // Never steeper than the glide slope: whoever is higher than that has more to sort out than speed.
-            float grade = Math.Max(0f, Math.Min(slope, height / Math.Max(1f, remaining)));
-            float speed = Math.Min(Top, Arrive(remaining, grade));
-            if (toTurn < 0f) return speed;
-            float swing = Top - Math.Max(0f, Top - SwingSpeed) * Math.Max(0f, Math.Min(1f, (turning - 10f) / 30f)); // eases off with the turn
-            return Math.Min(Math.Min(speed, swing), slowing.From(TurnSpeed, toTurn, grade, 0f));
+            get { return Cruise <= TurnSpeed ? 0f : Cruise * 8f + (hovers ? 0f : slowing.Distance(Cruise, TurnSpeed, 0f, 0f, 0.7f)); }
+        }
+    }
+
+    // The speed to fly now. It holds still on every leg and only ever comes down, until it is a new approach.
+    public sealed class Pace
+    {
+        private Handling able;
+        private bool rushing, chosen, caught;
+        private float shown;
+
+        public void Reset() { chosen = false; }
+
+        // final: on the centreline or closing in on it, along metres from touchdown. ahead: metres to the turn onto final otherwise,
+        // 0 or less in it or without one. slope: of the glide path, metres down per metre flown.
+        public float Next(Handling with, bool final, float along, float ahead, float outAt, float slope)
+        {
+            if (final) ahead = along - outAt;
+            // Another aircraft, style or load, or sent round again. Burning fuel is none of those.
+            if (!chosen || with.Style != able.Style || Math.Abs(with.TurnSpeed - able.TurnSpeed) > able.TurnSpeed * 0.04f || (caught && !final))
+            {
+                shown = float.MaxValue;
+                rushing = ahead > with.SlowBy * 1.3f;
+            }
+            able = with;
+            chosen = true;
+            caught = final;
+            if (ahead <= with.SlowBy) rushing = false;
+            float speed = rushing ? with.Cruise : with.TurnSpeed;
+            if (final) speed = Math.Min(speed, with.Arrive(Math.Max(0f, along), slope));
+            return shown = Math.Min(shown, speed);
+        }
+    }
+
+    // The heading marker: a heading to follow, not one to snatch at. It sweeps round no faster than this aircraft is to be
+    // turned, and stays within a few seconds of turning from the nose, so keeping up with it is a turn of the g planned.
+    public sealed class Marker
+    {
+        private float offset, held;
+        private bool set;
+
+        public void Reset() { set = false; }
+
+        // turn: degrees from the way we move now to the way to go. moved: degrees turned since the last time. rate: degrees a second.
+        public float Next(float turn, float moved, float rate, float seconds)
+        {
+            rate = Math.Max(4f, rate * 1.3f);
+            float most = Math.Max(10f, Math.Min(45f, rate * 3.5f));
+            held = set ? Guidance.HoldSide(turn, held) : turn;
+            float want = Math.Max(-most, Math.Min(most, held));
+            if (!set) offset = Math.Max(-10f, Math.Min(10f, want));
+            set = true;
+            offset -= moved; // it stands still over the ground while we turn towards it
+            float step = Math.Max(0f, seconds) * rate;
+            offset += Math.Max(-step, Math.Min(step, want - offset));
+            return offset = Math.Max(-45f, Math.Min(45f, offset));
         }
     }
 }

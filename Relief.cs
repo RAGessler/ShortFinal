@@ -8,7 +8,7 @@ namespace ShortFinal
     {
         public const float Step = 100f, Range = 16000f; // metres
         public const float Steepest = 7f;               // degrees, more than any runway of the game needs
-        public readonly float Normal;                   // degrees, when nothing is in the way
+        public float Normal { get; private set; }       // degrees, when nothing is in the way
         private readonly float[] top = new float[(int)(Range / Step) + 1];
         private readonly float[] steep = new float[(int)(Range / Step) + 1], high = new float[(int)(Range / Step) + 1];
         private bool changed = true;
@@ -17,6 +17,14 @@ namespace ShortFinal
         {
             Normal = normal;
             for (int i = 0; i < top.Length; i++) top[i] = float.MinValue;
+        }
+
+        // Another style comes down another way. What stands there stays.
+        public void Rebase(float normal)
+        {
+            if (Math.Abs(normal - Normal) < 0.01f) return;
+            Normal = normal;
+            changed = true;
         }
 
         public int Count { get { return top.Length; } }

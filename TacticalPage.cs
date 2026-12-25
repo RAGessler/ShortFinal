@@ -331,7 +331,7 @@ namespace ShortFinal
             LandingHud.Approach now = LandingHud.Now;
             bool live = LandingHud.Showing && LandingHud.CanShow(plane, t); // then it looks at the ground, otherwise we do
             Vector3 at, way;
-            glide = t.Runway != null ? LandingHud.RunwayAngle : Selector.PadAngle.Value;
+            glide = LandingHud.Usual(t, able);
             level = Guidance.LevelHeight;
             if (t.Runway != null)
             {
@@ -376,19 +376,21 @@ namespace ShortFinal
             state.text = plane == null || shown == null ? "" : t == null ? "PICK A RUNWAY OR PAD" : "LANDING CHECKLIST";
             info.text = "";
             if (t == null || plane == null) return;
+            Handling able = Airframe.Of(plane);
             StringBuilder s = new StringBuilder();
             string height = UnitConverter.AltitudeReading(wheels + Guidance.ApproachHeight(lineUp, glide, level));
             if (t.Runway != null)
             {
                 Item(s, "LINE UP", UnitConverter.DistanceReading(lineUp) + " OUT AT " + height);
-                if (!Selector.Helicopter(plane)) Item(s, "TURN AT", UnitConverter.SpeedReading(Airframe.Of(plane).TurnSpeed));
+                if (!Selector.Helicopter(plane)) Item(s, "TURN AT", UnitConverter.SpeedReading(able.TurnSpeed));
             }
             else Item(s, "COME IN", "AT " + height + ", DOWN FROM " + UnitConverter.DistanceReading(lineUp));
-            Item(s, "GEAR", "DOWN");
-            float speed = t.Runway != null && !Selector.Helicopter(plane) ? LandingHud.LandingSpeed(plane) : 0f; // those come to a hover
+            // The wheels of a FS-20 take its nozzle down with them, whatever the speed, and then it cannot keep up the speed on final.
+            Item(s, "GEAR", Airframe.WheelsTurnNozzle(plane) ? "DOWN BELOW " + UnitConverter.SpeedReading(able.Slow * 1.15f) : t.Runway != null ? "DOWN BY " + UnitConverter.DistanceReading(able.WheelsBy) + " OUT" : "DOWN");
+            float speed = t.Runway != null && !Selector.Helicopter(plane) ? able.Land : 0f; // those come to a hover
             string slope = glide.ToString("0.0", CultureInfo.InvariantCulture) + "°";
             Item(s, "GLIDE", speed > 0f ? slope + ", SINK " + UnitConverter.ClimbRateReading(speed * Mathf.Tan(glide * Mathf.Deg2Rad)).TrimStart('+') : slope);
-            if (speed > 0f) Item(s, "LAND AT", UnitConverter.SpeedReading(speed) + ", FROM " + UnitConverter.DistanceReading(Airframe.Of(plane).Settle) + " OUT");
+            if (speed > 0f) Item(s, "LAND AT", UnitConverter.SpeedReading(speed) + ", FROM " + UnitConverter.DistanceReading(able.Settle) + " OUT");
             bool deck = t.Runway != null && t.Runway.airbase != null && t.Runway.airbase.AttachedAirbase;
             Item(s, t.Runway == null ? "PAD" : deck ? "DECK" : "FIELD", UnitConverter.AltitudeReading(wheels) + " ABOVE SEA");
             info.text = s.ToString();
@@ -407,7 +409,7 @@ namespace ShortFinal
             view.Known = Ground.Profile(t, view.Heights);
             // Far enough to see the turn onto final and what is before it.
             float range = Mathf.Min(t.Runway != null ? Slopes.Range : 4000f, t.Runway != null ? lineUp * 1.6f : 4000f);
-            float normal = t.Runway != null ? LandingHud.RunwayAngle : Selector.PadAngle.Value;
+            float normal = LandingHud.Usual(t, Airframe.Of(Selector.Plane));
             // And whatever makes the glide path this steep, which can be further out for somebody coming straight in.
             if (t.Runway != null && glide > normal + 0.15f)
                 for (int i = 1; i < view.Known; i++)

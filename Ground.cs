@@ -91,6 +91,7 @@ namespace ShortFinal
                 threshold = toThreshold;
                 row = 0;
             }
+            if (slopes != null) slopes.Rebase(normal);
             relief.Top = Top;
             relief.Slopes = slopes;
             relief.Normal = normal;

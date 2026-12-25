@@ -10,7 +10,10 @@ namespace ShortFinal
     {
         private const double Rad = Math.PI / 180.0;
 
-        public bool Final;      // on or able to catch the centreline from here, else still lining up
+        public bool Final;      // on the centreline and flying down it, else still lining up
+        public bool Closing;    // no more turns to plan: closing in on the centreline from here, or on it
+        public float Seconds = 5f; // the least of it, from Handling
+        public float Lead;      // metres ahead to aim at the centreline, see Guidance.SteerLead
         public float Steer;     // heading to fly
         public float Remaining; // metres still to fly to the touchdown point
         public float Out;       // where the turn onto final ends, metres before the touchdown point
@@ -20,10 +23,15 @@ namespace ShortFinal
         private const int Usual = 5; // of those, the rest only when hills are in the way of all of them
         private int way = -1;   // round which turns, see Path; -1 not chosen yet
 
+        private bool turning;   // in the turn onto final or past it, the last time
+        private int missed;     // times that came to nothing
+        private float left;     // Remaining, the last time
+
         // Hills, when there is a Relief to ask: what each way costs for them, looked up now and then.
         private readonly float[] fee = new float[4 * Reach.Length];
         private bool hilly;     // no usual way is free of them
         private readonly float[] pointAlong = new float[MostPoints], pointRight = new float[MostPoints];
+        private const double Look = 3.8; // seconds ahead on a turn: about three to see the marker move and roll in, and what Guidance.Coming takes off
         private const int MostPoints = 160;
         private const float Spacing = 300f; // metres between points looked at, at least
         public float Need = float.MinValue; // lowest height to fly now for what is ahead, above the touchdown point
@@ -36,18 +44,19 @@ namespace ShortFinal
 
         public void Reset()
         {
-            Final = false;
+            Final = Closing = turning = false;
             way = -1;
+            missed = 0;
             Array.Clear(fee, 0, fee.Length);
             hilly = false;
             Need = float.MinValue;
             Short = 0f;
         }
 
-        // The heavier and faster, the further out. nearest: the setting.
-        public static float LineUpDistance(float nearest, float radius)
+        // nearest: from Handling, further out the heavier and faster.
+        public static float LineUpDistance(float nearest)
         {
-            return Math.Max(Math.Max(500f, nearest), radius * 1.4f);
+            return Math.Max(500f, nearest);
         }
 
         // fast: too fast to be landing from this far out. relief: what the ground is like, null for flat. above: our height.
@@ -55,10 +64,13 @@ namespace ShortFinal
         public void Fly(float along, float right, float heading, float speed, float radiusNow, float radius, float nearest, bool fast,
             Relief relief = null, float above = 0f, bool look = false)
         {
-            Out = LineUpDistance(nearest, radius);
+            // Whoever didn't make that turn gets more room for the next one.
+            radius *= 1f + 0.15f * missed;
+            Out = LineUpDistance(nearest) * (1f + 0.25f * missed);
             heading = Guidance.Turn(0f, heading);
-            bool was = Final;
-            Final = OnFinal(along, right, heading, radiusNow, radius, fast);
+            bool was = Closing;
+            Lead = Guidance.SteerLead(along, speed, Math.Min(radiusNow, radius), Seconds);
+            Closing = Closes(along, right, heading, speed, radiusNow, radius, fast);
             if (relief == null)
             {
                 Need = float.MinValue;
@@ -66,18 +78,23 @@ namespace ShortFinal
                 hilly = false;
                 if (look) Array.Clear(fee, 0, fee.Length);
             }
-            else if (Final && (look || !was))
+            else if (Closing && (look || !was))
             {
                 Catch(along, right, heading, radiusNow, Math.Min(radiusNow, radius), speed, relief, above);
                 // Not straight across a hill to the centreline, if that leaves no room to come down from it.
-                if (!was && along > 1500f && relief.Short + relief.Over > 30f) Final = false;
+                if (!was && along > 1500f && relief.Short + relief.Over > 30f) Closing = false;
             }
-            if (Final)
+            // Final begins on the centreline, not on the way to it.
+            Final = Closing && (Math.Abs(right) < Math.Max(Final ? 60f : 30f, along * (Final ? 0.06f : 0.025f)) && Math.Abs(heading) < (Final ? 35f : 12f)
+                || Math.Abs(right) < 45f && along < 1500f);
+            if (Closing)
             {
+                turning = true;
+                left = Math.Max(0f, along);
                 way = -1;
                 Remaining = Math.Max(0f, along);
                 ToTurn = Before(along, right, heading, radius);
-                Steer = Intercept(along, right, Math.Min(radiusNow, radius));
+                Steer = Guidance.Capture(right, Lead);
                 Turning = ToTurn > 0f ? Math.Abs(Guidance.Turn(heading, Steer)) : 0f;
                 return;
             }
@@ -87,7 +104,7 @@ namespace ShortFinal
             // Swap only for a clearly shorter one. Climbing over hills, and being too high after them, counts as extra distance.
             if (relief != null && (look || way < 0)) Survey(along, right, heading, speed, radiusNow, radius, relief, above);
             int last = way;
-            float unused, steer, toTurn, turning, best = Path(way, along, right, heading, speed, radiusNow, radius, out steer, out toTurn, out turning);
+            float unused, steer, toTurn, turnBefore, best = Path(way, along, right, heading, speed, radiusNow, radius, out steer, out toTurn, out turnBefore);
             float cost = best + Across(way, right, radius) + (way < 0 ? 0f : fee[way]);
             for (int i = 0; i < 4 * (hilly ? Reach.Length : Usual); i++)
             {
@@ -98,7 +115,7 @@ namespace ShortFinal
                 best = length;
                 steer = other;
                 toTurn = before;
-                turning = round;
+                turnBefore = round;
             }
             if (relief != null && way >= 0 && (look || way != last) && Path(way, along, right, heading, speed, radiusNow, radius, out unused, out unused, out unused) < float.MaxValue)
             {
@@ -110,7 +127,14 @@ namespace ShortFinal
             Steer = steer;
             Remaining = best;
             ToTurn = toTurn;
-            Turning = turning;
+            Turning = turnBefore;
+            if (turning && best > left + radius * 3f && missed < 4)
+            {
+                missed++;
+                turning = false;
+            }
+            else if (toTurn <= 0f && best < Out + radius * 4f) turning = true;
+            left = best;
         }
 
         // Looks at the ground along every way there is.
@@ -194,7 +218,7 @@ namespace ShortFinal
                     pointRight[count++] = right;
                     if (along < 1500f || (relief.Slopes != null && along <= Slopes.Range && Math.Abs(right) < Relief.Beside(along) && Math.Abs(heading) < 20f)) break;
                 }
-                heading += Math.Max(-most, Math.Min(most, Guidance.Turn(heading, Intercept(along, right, radius))));
+                heading += Math.Max(-most, Math.Min(most, Guidance.Turn(heading, Guidance.Capture(right, Guidance.SteerLead(along, speed, radius, Seconds)))));
                 along -= step * (float)Math.Cos(heading * Rad);
                 right += step * (float)Math.Sin(heading * Rad);
             }
@@ -203,18 +227,28 @@ namespace ShortFinal
             Short = relief.Short;
         }
 
-        private bool OnFinal(float along, float right, float heading, float radiusNow, float radius, bool fast)
+        private bool Closes(float along, float right, float heading, float speed, float radiusNow, float radius, bool fast)
         {
             // Over the runway or about to be: nothing may pull the pilot off it.
-            if (Math.Abs(right) < 60f && along > -1500f && along < 1500f && Math.Abs(heading) < (Final ? 90f : 45f)) return true;
-            if (Final ? along < 300f || Math.Abs(right) > along : Guidance.NeedsFix(along, right)) return false; // some slack once on it
-            if (Math.Abs(heading) > (Final ? 120f : 100f)) return false; // pointing away: that is a turn onto final
+            if (Math.Abs(right) < 60f && along > -1500f && along < 1500f && Math.Abs(heading) < (Closing ? 90f : 45f)) return true;
+            if (Closing ? along < 300f || Math.Abs(right) > along : Guidance.NeedsFix(along, right)) return false; // some slack once on it
+            if (Math.Abs(heading) > (Closing ? 120f : 100f)) return false; // pointing away: that is a turn onto final
+            // Already on it, or coming out of the turn onto it: only give up when there is no getting back to the runway, not for
+            // a wobble or a turn flown a little wide. Round again for that would swing the marker right across.
+            bool last = !Closing && turning && way >= 0 && ToTurn <= 0f;
+            // Round to near the end of that turn first: closing in is gentler, and going over to it half way opens the turn up.
+            if (last && Math.Abs(heading) > 30f) return false;
+            if (Closing || last) return CanCatch(along, right, heading, speed, radiusNow, radius, Math.Max(400f, Math.Min(Out * 0.4f, along * 0.4f)), 0.05f);
             // No cutting in close to the line-up point or ahead of it when there is no slowing down in time from there.
-            if (!Final && fast && along < Out * 1.5f && Math.Abs(heading) > 30f) return false;
-            if (!Final && !CanCatch(along, right, heading, radiusNow, radius, Out * 0.45f, 0.06f)) return false;
-            // Already on it: only give up when it is clearly lost, not for a wobble.
-            return (Final && Math.Abs(right) < Math.Max(150f, along * 0.18f) && Math.Abs(heading) < 60f)
-                || CanCatch(along, right, heading, radiusNow, radius, Out * 0.25f, 0.15f);
+            if (fast && along < Out * 1.5f && Math.Abs(heading) > 30f) return false;
+            // Nearly on final already, however short of the line-up point that is: whoever picks the runway ahead wants to land on it.
+            if (along < Out && along > 600f && Math.Abs(right) < along * 0.12f && Math.Abs(heading) < 30f
+                && CanCatch(along, right, heading, speed, radiusNow, radius, Math.Max(400f, along * 0.4f), 0.05f)) return true;
+            // Further out than the line-up point there is a shorter way than sliding onto the centreline from there: a turn onto it
+            // where the style has it. Unless we are on it already.
+            if (along > Out * 1.15f && (Math.Abs(right) > Math.Max(100f, along * 0.04f) || Math.Abs(heading) > 20f)) return false;
+            // On the centreline by the line-up point or soon after, not just heading that way.
+            return CanCatch(along, right, heading, speed, radiusNow, radius, Out * 0.75f, 0.02f);
         }
 
         // On the way to the centreline: metres until it takes a turn to follow it.
@@ -226,23 +260,14 @@ namespace ShortFinal
             return (float)Math.Max(0.0, (Math.Abs(right) - radius * (1.0 - Math.Cos(angle))) / Math.Max(0.25, Math.Sin(angle)));
         }
 
-        // Heading that captures and then holds the centreline, no sharper than the aircraft can follow.
-        private static float Intercept(float along, float right, float radius)
-        {
-            // Close in there is little left to correct, so it can be done sooner whatever the radius.
-            float near = 300f + Math.Max(0f, along) * 0.3f;
-            float lead = Math.Max(300f, Math.Max(Math.Min(radius * 0.4f, near), along * 0.35f));
-            return -(float)Math.Max(-45.0, Math.Min(45.0, Math.Atan2(right, lead) / Rad));
-        }
-
         // Flies the intercept from here on, turning as this aircraft does. Is it near enough the centreline by then?
         // within: metres off for every metre still to go, which is what is left to correct it in.
-        private static bool CanCatch(float along, float right, float heading, float radiusNow, float radius, float by, float within)
+        private bool CanCatch(float along, float right, float heading, float speed, float radiusNow, float radius, float by, float within)
         {
             float step = Math.Max(100f, radiusNow / 40f), most = (float)(step / radiusNow / Rad);
             for (int i = 0; i < 600 && along > by; i++)
             {
-                float turn = Guidance.Turn(heading, Intercept(along, right, radius));
+                float turn = Guidance.Turn(heading, Guidance.Capture(right, Guidance.SteerLead(along, speed, radius, Seconds)));
                 heading += Math.Max(-most, Math.Min(most, turn));
                 along -= step * (float)Math.Cos(heading * Rad);
                 right += step * (float)Math.Sin(heading * Rad);
@@ -274,7 +299,7 @@ namespace ShortFinal
                     // As good as on the last turn already, early or late: follow its circle from where we are.
                     double toX = along - join, toY = last * radius - right;
                     double wide = Math.Sqrt(toX * toX + toY * toY) / radius - 1.0, bearing = Math.Atan2(toY, toX) / Rad - last * 90.0, rest = Arc(-last * bearing);
-                    steer = Guidance.Turn(0f, (float)(bearing + last * Math.Min(rest, speed * 3.0 / radius / Rad + 60.0 * wide)));
+                    steer = Guidance.Turn(0f, (float)(bearing + last * Math.Min(rest, speed * Look / radius / Rad + 60.0 * wide)));
                     startAlong = along;
                     startRight = right;
                     lastTurn = rest * Rad;
@@ -309,7 +334,7 @@ namespace ShortFinal
 
             // The end of the first turn, or on the straight and the last turn a few seconds ahead: about what it takes to
             // see the marker move and roll in.
-            double look = speed * 3.0;
+            double look = speed * Look;
             if (first != last || straight > radius) look = Math.Max(look, a); // else it is all one turn
             if (look < a) steer = heading + first * (float)(look / radiusNow / Rad);
             else if (look <= a + straight) steer = heading + first * Math.Min(170f, turnIn);

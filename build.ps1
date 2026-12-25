@@ -12,7 +12,7 @@ if ($LASTEXITCODE) { throw "tests failed" }
 # The mod reaches some private game fields by name, which the compiler cannot check.
 Add-Type -Path "$Game\BepInEx\core\Mono.Cecil.dll"
 $module = [Mono.Cecil.ModuleDefinition]::ReadModule("$managed\Assembly-CSharp.dll")
-$source = (Get-Content LandingHud.cs, Airframe.cs, NativePanel.cs) -join "`n"
+$source = (Get-Content LandingHud.cs, Airframe.cs, Legs.cs, NativePanel.cs) -join "`n"
 foreach ($m in [regex]::Matches($source, 'Find\(typeof\((\w+)\), "(\w+)"\)')) {
     $type = $module.Types | Where-Object { $_.Name -eq $m.Groups[1].Value }
     $field = $type.Fields | Where-Object { $_.Name -eq $m.Groups[2].Value }
@@ -21,9 +21,9 @@ foreach ($m in [regex]::Matches($source, 'Find\(typeof\((\w+)\), "(\w+)"\)')) {
 }
 
 $refs = @("$Game\BepInEx\core\BepInEx.dll", "$Game\BepInEx\core\0Harmony.dll")
-foreach ($n in "mscorlib", "netstandard", "System", "System.Core", "Assembly-CSharp", "Mirage", "UnityEngine", "UnityEngine.CoreModule", "UnityEngine.IMGUIModule", "UnityEngine.InputLegacyModule", "UnityEngine.TextRenderingModule", "UnityEngine.PhysicsModule", "UnityEngine.UI", "UnityEngine.UIModule", "UnityEngine.UIElementsModule", "Unity.TextMeshPro") {
+foreach ($n in "mscorlib", "netstandard", "System", "System.Core", "Assembly-CSharp", "Mirage", "UnityEngine", "UnityEngine.CoreModule", "UnityEngine.IMGUIModule", "UnityEngine.InputLegacyModule", "UnityEngine.TextRenderingModule", "UnityEngine.PhysicsModule", "UnityEngine.AudioModule", "UnityEngine.UI", "UnityEngine.UIModule", "UnityEngine.UIElementsModule", "Unity.TextMeshPro") {
     $refs += "$managed\$n.dll"
 }
-& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Circuit.cs Relief.cs Join.cs Handling.cs Ground.cs Airframe.cs Plugin.cs LandingHud.cs MapMark.cs MapPick.cs MapLink.cs TacticalLink.cs TacticalPage.cs SideView.cs NativePanel.cs
+& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Circuit.cs Relief.cs Join.cs Handling.cs Ground.cs Airframe.cs Legs.cs Plugin.cs LandingHud.cs MapMark.cs MapPick.cs MapLink.cs TacticalLink.cs TacticalPage.cs SideView.cs NativePanel.cs
 if ($LASTEXITCODE) { throw "mod build failed" }
 Write-Output "built ShortFinal.dll"

@@ -21,7 +21,7 @@ namespace ShortFinal
     public class Plugin : BaseUnityPlugin
     {
         public const string Id = "ragessler.shortfinal";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         private void Awake()
         {
@@ -30,11 +30,12 @@ namespace ShortFinal
             Selector.NextEnd = Config.Bind("Keys", "NextRunway", KeyCode.F7, "Next runway direction or landing pad at that field. Shift changes the approach style.");
             Selector.Off = Config.Bind("Keys", "Off", KeyCode.F10, "Turn guidance off.");
             Selector.PadAngle = Config.Bind("Approach", "PadGlideDegrees", 6f, "Glide slope to vertical landing pads.");
-            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are lined up with the runway, at least. Heavy and fast aircraft get more, enough for the turn they can fly. Fighters get less of it the harder they are flown: 2500 for 4000 when aggressive, 1800 in combat.");
-            Selector.Style = Config.Bind("Approach", "Style", ApproachStyle.Aggressive, "How hard to fly the way in; Shift+F7 changes it in flight. Relaxed: gentle turns, a long final and plenty of room above hills. Normal: firmer turns. Aggressive: turns as steep as the aircraft is built for, and fighters are lined up closer in. Combat: the shortest way down, with hard turns, late braking and little room above hills.");
+            Selector.FixDistance = Config.Bind("Approach", "ApproachFixMetres", 4000f, "How far out you are lined up with the runway in the normal style, about. Relaxed makes it half as long again, aggressive a quarter shorter and combat as short as the aircraft can be flown. Aircraft that need more to turn or to slow down get more.");
+            Selector.Style = Config.Bind("Approach", "Style", ApproachStyle.Aggressive, "How soon to be on the ground; Shift+F7 changes it in flight. Relaxed: gentle turns, a long final and a soft touchdown. Normal: everyday flying. Aggressive: firm turns and a short final. Combat: hard turns, a very short and steep final, fast and down with a bump, with nothing in hand for mistakes.");
             Selector.Terrain = Config.Bind("Approach", "Terrain", true, "Allow for hills and tall buildings: a steeper glide path where the usual one is not clear, a way onto final that leaves room to come down, and a target altitude that keeps you above what is ahead.");
             Selector.ScalesFollowView = Config.Bind("Display", "ScalesFollowView", false, "Centreline and glide slope scales follow your view like the speed and altitude readouts. Off keeps them fixed to the nose, like a real HUD.");
-            Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", true, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
+            Selector.ShowLead = Config.Bind("Display", "ShowLeadCircle", false, "On final, show a circle to keep the flight path marker on. It takes the place of the game's own and agrees with the scales and the flare.");
+            Selector.GearVoice = Config.Bind("Display", "GearVoice", true, "Say \"lower gear\" with the game's own voice when GEAR appears.");
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
             Selector.ShowOnMinimap = Config.Bind("Display", "ShowOnMinimap", true, "The same on the minimap, without the text.");
             Selector.MapPanel = Config.Bind("Display", "MapPanel", true, "Add a LAND page to the buttons beside the full-size map: airfield, runways and pads to choose from, a landing checklist and the approach from the side. Uses one of the free buttons. With Tactical Map MFD installed see its section too. Takes effect after a restart.");
@@ -117,7 +118,7 @@ namespace ShortFinal
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
         internal static ConfigEntry<ApproachStyle> Style;
-        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, LinkTactical, ReplaceDisplay, ReplacePanel, MapPanel, HideLines, ClickOnMap, ShowLead;
+        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, LinkTactical, ReplaceDisplay, ReplacePanel, MapPanel, HideLines, ClickOnMap, ShowLead, GearVoice;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -293,7 +294,14 @@ namespace ShortFinal
         internal static void NextStyle()
         {
             Style.Value = (ApproachStyle)(((int)Style.Value + 1) % 4); // saved with the settings
-            Say("Approach style: " + Style.Value.ToString().ToLowerInvariant());
+            string what = "";
+            if (Plane != null && Plane.rb != null)
+            {
+                Handling able = Airframe.Of(Plane);
+                what = ", final from " + UnitConverter.DistanceReading(Join.LineUpDistance(able.Nearest))
+                    + (able.Vertical ? "" : ", land at " + UnitConverter.SpeedReading(able.Land));
+            }
+            Say("Approach style: " + Style.Value.ToString().ToLowerInvariant() + what);
         }
 
         // What was selected when guidance was turned off, to come back to. Forgotten after a landing and with a new aircraft.

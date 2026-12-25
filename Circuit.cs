@@ -29,6 +29,8 @@ namespace ShortFinal
         // Where we are and what to fly.
         public Leg Leg;
         public float Steer;    // heading to fly
+        public float Seconds = 5f; // the least of the next one, from Handling
+        public float Lead;     // on final: metres ahead to aim at the centreline
         public float Cross;    // metres right of the leg's line, as flown
         public float Height;   // to fly, above the touchdown point
         public bool Descending;
@@ -90,9 +92,8 @@ namespace ShortFinal
             if (following) Steer = (float)(Math.Atan2(k * (aimY - side), before - aimX) / Rad);
             else
             {
-                // As Guidance.InterceptHeading, but never sharper than the aircraft can turn at this speed.
-                double cut = Math.Atan2(right, Math.Max(300f, Math.Max(lead * 0.3f, along * 0.35f))) / Rad;
-                Steer = -(float)Math.Max(-45.0, Math.Min(45.0, cut));
+                Lead = Guidance.SteerLead(along, speed, lead, Seconds);
+                Steer = Guidance.Capture(right, Lead);
             }
             Descending = Slope * remaining < level;
             Height = Descending ? Slope * remaining : level;
