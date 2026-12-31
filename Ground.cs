@@ -30,6 +30,9 @@ namespace ShortFinal
 
         internal static bool On { get { return Selector.Terrain.Value && !failed && map != null; } }
 
+        // The approach to the runway selected has been looked down to its end, so its glide path will not change any more.
+        internal static bool Known { get { return !On || slopes == null || row >= slopes.Count; } }
+
         // Once a frame, whatever is selected.
         internal static void Work()
         {

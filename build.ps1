@@ -24,6 +24,6 @@ $refs = @("$Game\BepInEx\core\BepInEx.dll", "$Game\BepInEx\core\0Harmony.dll")
 foreach ($n in "mscorlib", "netstandard", "System", "System.Core", "Assembly-CSharp", "Mirage", "UnityEngine", "UnityEngine.CoreModule", "UnityEngine.IMGUIModule", "UnityEngine.InputLegacyModule", "UnityEngine.TextRenderingModule", "UnityEngine.PhysicsModule", "UnityEngine.AudioModule", "UnityEngine.UI", "UnityEngine.UIModule", "UnityEngine.UIElementsModule", "Unity.TextMeshPro") {
     $refs += "$managed\$n.dll"
 }
-& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Circuit.cs Relief.cs Join.cs Handling.cs Ground.cs Airframe.cs Legs.cs Plugin.cs LandingHud.cs MapMark.cs MapPick.cs MapLink.cs TacticalLink.cs TacticalPage.cs SideView.cs NativePanel.cs
+& $csc /nologo /target:library /nostdlib /noconfig /out:ShortFinal.dll ($refs | ForEach-Object { "/r:$_" }) Guidance.cs Circuit.cs Relief.cs Join.cs Handling.cs Ground.cs Airframe.cs Legs.cs Plugin.cs LandingHud.cs MapMark.cs MapPick.cs MapLink.cs TacticalLink.cs AutolandLink.cs PadLink.cs TacticalPage.cs SideView.cs NativePanel.cs
 if ($LASTEXITCODE) { throw "mod build failed" }
 Write-Output "built ShortFinal.dll"

@@ -77,9 +77,14 @@ namespace ShortFinal
         private static bool onFinal; // the scales are on for final, and stay on through a wobble
         private static int finalVersion = -1;
         private static int flare; // Guidance.FlareStage
-        private static readonly Marker marker = new Marker();
-        private static float turnShown, trackWas, drift; // compass marker as drawn, the way we moved, and how far that is off the nose
-        private static float movedWas, held;
+        private static readonly Marker marker = new Marker(); // round a traffic pattern and to pads
+        private static readonly Band band = new Band();       // to the ILS of a runway
+        // The game's HUD draws anything fainter than about a sixth as full white, so the band
+        // comes up from this.
+        private const float Faintest = 0.4f;
+        private static float fade = 1f; // of what is being drawn
+        private static float heightShown = -1f; // TGT altitude on the way to the ILS, less than 0 for none
+        private static float turnShown, drift, crab; // compass marker as drawn, how far the way we move is off the nose, and the same over a second or so
         private static int turnVersion = -1;
         private static readonly Join join = new Join();
         private static int joinVersion = -1;
@@ -90,8 +95,15 @@ namespace ShortFinal
         private static float safe;     // lowest height for what is ahead, in steps so that it can be read
         private static bool tooLow;    // and no way to climb to it in time as things are
         private static bool joined;    // on final in the last frame
+        private static bool slopeOn;   // the glide slope diamond is showing
         private static float padGlide; // what the way to a pad asks for
         private static int groundVersion = -1;
+
+        // Plan the way in from here, as for a new selection.
+        internal static void Restart()
+        {
+            joinVersion = turnVersion = groundVersion = -1;
+        }
 
         internal static FieldInfo Find(System.Type type, string name)
         {
@@ -185,6 +197,7 @@ namespace ShortFinal
             if ((root == null || readouts == null || info == null || speedRef == null || sinkRef == null || altitudeRef == null || flareCue == null) && !Build(overlay, hud)) return false;
             SetVisible(true);
             shownAt = Time.frameCount;
+            AutolandLink.Showing();
 
             linesUsed = dotsUsed = backsUsed = 0;
             flareCue.enabled = false;
@@ -217,16 +230,14 @@ namespace ShortFinal
             // or a sailing ship puts degrees between the two, and following the nose then leads down beside the centreline.
             float slips = Mathf.Clamp(Guidance.Drift(plane.transform.forward.x, plane.transform.forward.z, velocity.x, velocity.z), -40f, 40f);
             if (!toRunway) slips *= Mathf.Clamp01((ground - 8f) / 10f); // slow over a pad it is the nose again: sliding about is no direction
-            if (turnVersion != Selector.Version) drift = slips;
-            else if (Time.deltaTime > 0f) drift = Mathf.Lerp(drift, slips, Time.deltaTime / (0.2f + Time.deltaTime));
+            if (turnVersion != Selector.Version) drift = crab = slips;
+            else if (Time.deltaTime > 0f)
+            {
+                drift = Mathf.Lerp(drift, slips, Time.deltaTime / (0.2f + Time.deltaTime));
+                crab = Mathf.Lerp(crab, slips, Time.deltaTime / (1.5f + Time.deltaTime)); // slow, so that the marker stands still in a turn
+            }
             float moving = Guidance.Wrap360(heading + drift), aim = 0f; // aim: metres ahead to steer at the centreline
-            float bank = plane.radarAlt < 1f ? 0f : Vector3.SignedAngle(Vector3.ProjectOnPlane(Vector3.up, plane.transform.forward), plane.transform.up, -plane.transform.forward);
-            // A bank held against a side wind turns nobody: what of it doesn't show in the way we move is taken off again, slowly.
-            float coming = Guidance.Coming(bank, ground);
-            if (turnVersion != Selector.Version || ground < 5f) held = 0f;
-            else if (Time.deltaTime > 0f) held = Mathf.Lerp(held, Mathf.Clamp(coming - Guidance.Turned(Guidance.Turn(movedWas, moving) / Time.deltaTime, ground), -5f, 5f), Time.deltaTime / (2f + Time.deltaTime));
-            movedWas = moving;
-            float soon = Guidance.Wrap360(moving + coming - held); // for the marker and the scale
+            bool autoland = AutolandLink.Flying; // then nobody needs telling what to do
             if (groundVersion != Selector.Version)
             {
                 groundVersion = Selector.Version;
@@ -289,6 +300,7 @@ namespace ShortFinal
                         join.Reset();
                     }
                     join.Seconds = able.Aim;
+                    join.Tight = able.Tight(ground);
                     join.Fly(along, right, track, ground, able.RadiusNow(ground, asked), able.TurnRadius, able.Nearest, able.TooFast(ground, along, slope), relief, above, look);
                     lineUp = !join.Final;
                     Keep(join.Need, join.Short);
@@ -296,10 +308,10 @@ namespace ShortFinal
                     joined = join.Closing;
                     steer = Guidance.Wrap360(course + join.Steer);
                     aim = join.Lead;
-                    asked = pace.Next(able, join.Closing, along, join.ToTurn, join.Out, slope);
+                    asked = pace.Next(able, join.Closing, along, join.ToTurn, join.Out, slope, !join.Beam && !join.Final);
                 }
 
-                Ease(slopes != null ? slopes.Glide(caught) : usual);
+                Ease(AutolandLink.Glide > 0f ? AutolandLink.Glide : slopes != null ? slopes.Glide(caught) : usual, true); // Autoland has its own
                 angle = glide;
                 if (slopes != null)
                 {
@@ -330,7 +342,7 @@ namespace ShortFinal
                     // Once on the way down it stays as steep, or passing the last building would drop the path from under us.
                     padGlide = along < PadRange && glide > 0f ? Mathf.Max(padGlide, needed) : needed;
                 }
-                Ease(padGlide);
+                Ease(padGlide, false);
                 angle = glide;
                 course = steer = Guidance.Bearing(inbound.x, inbound.z);
 
@@ -341,7 +353,7 @@ namespace ShortFinal
             if (finalVersion != Selector.Version)
             {
                 finalVersion = Selector.Version;
-                onFinal = false;
+                onFinal = slopeOn = false;
                 flare = 0;
             }
             if (!toRunway) onFinal = along < PadRange;
@@ -352,52 +364,87 @@ namespace ShortFinal
             if (MapLink.DrawsLabel(plane)) overlay.HideAirbaseLabel();
             else overlay.DrawAirbaseLabel(cam, touch, t.Name + " ", distance);
 
-            float turn = Guidance.Turn(soon, steer);
-            if (!toRunway) turn *= Mathf.Clamp01((along - 25f) / 50f); // on top of the pad the way to it is anywhere
+            // The ILS: from when its centreline diamond comes off the stop, and on its own from the moment we are lined up. The marker
+            // has done its job by then, and two things to follow at a time is one too many.
+            bool last = toRunway && !lineUp && (pattern == null || pattern.Leg == Leg.Final);
+            bool alive = toRunway && lineUp && join.Closing && along < GlidePathRange && Guidance.Alive(right, along);
+            bool ils = last && scales && along < GlidePathRange && (along < 1500f || Guidance.Alive(right, along));
+            float turn = Guidance.Turn(moving, steer);
             if (turnVersion != Selector.Version)
             {
                 turnVersion = Selector.Version;
                 marker.Reset();
-                trackWas = soon;
+                band.Reset();
+                heightShown = -1f;
             }
-            turnShown = marker.Next(turn, Guidance.Turn(trackWas, soon), able.Rate(ground), Time.deltaTime);
-            trackWas = soon;
-            DrawSteering(hud, turnShown);
+            bool roughly = toRunway && pattern == null, beamOn = ils || alive;
+            if (roughly)
+            {
+                // As soon as the centreline diamond moves there is nothing else to follow.
+                if (beamOn || autoland) band.Rest(steer);
+                else
+                {
+                    if (join.Again && Mathf.Abs(Guidance.Turn(Guidance.Wrap360(heading + crab), steer)) > Band.Wide) band.Again();
+                    band.Next(steer, Guidance.Wrap360(heading + crab), Time.deltaTime, join.Side, join.Near);
+                }
+                turnShown = Mathf.Clamp(band.Turn, -45f, 45f);
+            }
+            else turnShown = marker.Next(steer, Guidance.Wrap360(heading + crab), Time.deltaTime, toRunway ? Marker.Hold : 2f);
+            if (!toRunway) turnShown *= Mathf.Clamp01((along - 25f) / 50f); // on top of the pad the way to it is anywhere
+            Now.Steering = !(roughly ? beamOn : ils) && !autoland;
+            if (Now.Steering && !roughly) DrawSteering(hud, turnShown);
+            else if (Now.Steering && band.Fade > 0f) DrawBand(hud, band.Turn, band.Fade);
             Now.Marker = turnShown;
             Now.Along = along;
             Now.Right = right;
             Now.Above = above;
             Now.Final = !lineUp && (pattern == null || pattern.Leg == Leg.Final);
-            Now.Scale = toRunway && Now.Final ? -Guidance.Needle(Guidance.Leads(right, Guidance.Turn(course, soon), aim), along, 3f, 30f) : 0f;
+            Now.Scale = last || alive ? Guidance.Localizer(right, along) : 0f;
 
             float goal = pattern != null ? Guidance.PathHeight(along, angle) : Guidance.ApproachHeight(along, angle, level);
             bool over = pattern == null && !lineUp && safe > goal + 10f; // a hill beside the glide path, before we are on it
-            if (over) goal = safe;
             float path = new Vector2(velocity.x, velocity.z).magnitude * Mathf.Tan(angle * Mathf.Deg2Rad); // sink rate down the slope
             flare = Flares(plane, t) && !lineUp && (pattern == null || pattern.Leg == Leg.Final) ? Guidance.FlareStage(flare, path, above, along, angle, able.Soft, able.Ease) : 0;
+            // The glide slope diamond shows the glide path and nothing else. While that is still high above the level part before it there
+            // is the TGT altitude to fly, and a diamond high on its scale would only be telling us to climb. It comes on a dot away, in time to
+            // see it come down to the middle. The same beside a hill.
+            float beam = Guidance.GlideSlope(above, along, angle, !toRunway);
+            bool ready = (toRunway ? (last || alive) && Ground.Known : onFinal) && !over && (slopeOn || Mathf.Abs(beam) < 0.5f || Guidance.PathHeight(along, angle) <= level);
+            slopeOn = false;
             if (pattern != null && pattern.Leg != Leg.Final)
             {
-                if (pattern.OnPattern && scales)
+                if (pattern.OnPattern && scales && !autoland)
                 {
                     if (Selector.ScalesFollowView.Value) frame = readouts.transform;
                     DrawScales(-Mathf.Clamp(pattern.Cross / 500f, -1f, 1f), -Mathf.Clamp((above - pattern.Height) / 100f, -1f, 1f));
                     frame = root.transform;
                 }
             }
-            else if (!lineUp && scales)
+            else if (autoland)
             {
-                float high = above - goal; // positive = above the path
+                // To watch it by. Low down it flares by its own rules.
+                if ((last || alive) && scales && above > 15f)
+                {
+                    if (Selector.ScalesFollowView.Value) frame = readouts.transform;
+                    slopeOn = ready;
+                    DrawScales(Now.Scale, beam, slopeOn);
+                    frame = root.transform;
+                }
+            }
+            else if ((!lineUp && scales) || alive)
+            {
+                slopeOn = ready;
                 if (Selector.ScalesFollowView.Value) frame = readouts.transform;
                 // The slope runs into the ground, so for the flare its diamond shows the sink rate instead.
-                // Centred is on the centreline, or on the way to it as the marker leads: both take the same aim.
                 DrawScales(toRunway ? Now.Scale : Mathf.Clamp(turn / 30f, -1f, 1f),
-                    flare == 2 ? Guidance.FlareNeedle(path, above, -velocity.y, able.Soft, able.Ease) : -Guidance.Needle(high, along, 1.5f, 12f),
-                    flare, plane.radarAlt < 0.3f);
+                    flare == 2 ? Guidance.FlareNeedle(path, above, -velocity.y, able.Soft, able.Ease) : beam, slopeOn || flare > 0, flare, plane.radarAlt < 0.3f);
                 frame = root.transform;
             }
 
+            Now.Slope = slopeOn ? beam : float.NaN;
+
             // Wheels up when slowing down is about to count on them, with some seconds to do it in. Not before we are lined up.
-            if (flare == 0 && !plane.gearDeployed && plane.radarAlt > 1f && (toRunway ? !lineUp && (pattern == null || pattern.Leg == Leg.Final) && along < able.WheelsBy + ground * 6f : along < 1500f)
+            if (!autoland && flare == 0 && !plane.gearDeployed && plane.radarAlt > 1f && (toRunway ? !lineUp && (pattern == null || pattern.Leg == Leg.Final) && along < able.WheelsBy + ground * 6f : along < 1500f)
                 && (!Airframe.WheelsTurnNozzle(plane) || plane.speed < able.Slow * 1.15f))
             {
                 flareCue.enabled = true;
@@ -408,7 +455,7 @@ namespace ShortFinal
 
             if (plane.gearDeployed) gearSaid = -1; // up again after this is another approach
 
-            if (Selector.ShowLead.Value && !over && plane.radarAlt >= 0.3f && (toRunway ? Established || flare == 2 : onFinal))
+            if (Selector.ShowLead.Value && !autoland && !over && plane.radarAlt >= 0.3f && (toRunway ? Established || flare == 2 : onFinal))
                 DrawLead(hud, cam, t, touch, inbound, velocity, along, right, above, angle, path, pattern == null ? level : float.MaxValue, able, aim);
 
             if (PhysicalHUDRoot.CanUpdateText || textVersion != Selector.Version)
@@ -417,7 +464,7 @@ namespace ShortFinal
                 Now.Level = level;
                 Now.Turn = lineUp ? join.Out : 0f;
                 Now.Pattern = pattern != null;
-                WriteText(plane, t, lineUp, pattern, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle, sails, able, over);
+                WriteText(plane, t, lineUp, pattern, touch.ToGlobalPosition().y + rest, above, along, distance, course, velocity, angle, sails, able, over, beamOn);
             }
         }
 
@@ -449,11 +496,12 @@ namespace ShortFinal
             }
         }
 
-        // Changes of the glide path come in gently, so that the scales and the circle don't jump.
-        private static void Ease(float wanted)
+        // To a runway the glide path is settled before its diamond comes on, see Ground.Known, and changes only with the pilot's own choices.
+        // To a pad it depends on where we come from, and goes over gently.
+        private static void Ease(float wanted, bool runway)
         {
             Now.Glide = wanted;
-            glide = glide <= 0f ? wanted : Mathf.MoveTowards(glide, wanted, Time.deltaTime * 0.5f);
+            glide = glide <= 0f || runway || !slopeOn ? wanted : Mathf.MoveTowards(glide, wanted, Time.deltaTime * 0.5f);
         }
 
         // Steps of 30 m, about 100 ft, up at once and down only when it is clearly less.
@@ -463,7 +511,7 @@ namespace ShortFinal
             if (need > safe || need < safe - 45f) safe = need == float.MinValue ? need : Mathf.Ceil(need / 30f) * 30f;
         }
 
-        private static void WriteText(Aircraft plane, Target t, bool lineUp, Circuit pattern, float ground, float above, float along, float distance, float course, Vector3 velocity, float angle, float sails, Handling able, bool over)
+        private static void WriteText(Aircraft plane, Target t, bool lineUp, Circuit pattern, float ground, float above, float along, float distance, float course, Vector3 velocity, float angle, float sails, Handling able, bool over, bool beamOn)
         {
             AircraftParameters p = plane.GetAircraftParameters();
             string warn = "<color=#" + ColorUtility.ToHtmlStringRGB(ThemeManager.Active.ColorTheme.Warning) + ">";
@@ -478,10 +526,16 @@ namespace ShortFinal
             if (shortField) s.Append('\n').Append(warn).Append("SHORT FIELD</color>");
             if (!string.IsNullOrEmpty(deck)) s.Append('\n').Append(warn).Append(deck).Append("</color>");
             if (angle > Usual(t, able) + 0.15f) s.Append("\nGLIDE ").Append(angle.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
-            bool danger = tooLow && plane.radarAlt > 1f;
+            bool autoland = AutolandLink.Flying, danger = tooLow && plane.radarAlt > 1f && !autoland;
             if (danger) s.Append('\n').Append(warn).Append("TERRAIN</color>");
-            if (lineUp) s.Append("\nLINE UP");
-            if (pattern != null) s.Append('\n').Append(LegName(pattern.Leg));
+            if (autoland) s.Append("\nAUTOLAND").Append(AutolandLink.Lines);
+            else if (lineUp)
+            {
+                s.Append("\nLINE UP");
+                // How far to the place the marker points at.
+                if (!join.Closing) s.Append("  ").Append(UnitConverter.DistanceReading(join.ToNext));
+            }
+            if (pattern != null && !autoland) s.Append('\n').Append(LegName(pattern.Leg));
             info.text = s.ToString();
 
             bool near = distance < Relevant || (pattern != null && pattern.OnPattern);
@@ -489,9 +543,14 @@ namespace ShortFinal
             // Without a pattern: down to the line-up point's height, or level until the glide path.
             // Or as high as it takes for the hills ahead.
             bool flat = pattern == null && !lineUp && Guidance.PathHeight(along, angle) > level;
-            float height = lineUp ? Mathf.Max(safe, Guidance.ApproachHeight(join.Closing ? Mathf.Min(along, join.Out) : join.Out, angle, level))
+            float height = lineUp ? Mathf.Max(safe, Guidance.ApproachHeight(Mathf.Min(caught, join.Out), angle, level))
                 : pattern != null ? (pattern.Leg != Leg.Final ? pattern.Height : -1f)
                 : over ? safe : flat || !onFinal ? Guidance.ApproachHeight(along, angle, level) : -1f;
+            if (lineUp && slopeOn && safe <= Guidance.PathHeight(along, angle) + 10f) height = -1f; // its diamond is on already
+            // On the way to the ILS one figure to hold. A little higher or lower than it asks for now is no reason for another, but hills are.
+            bool roughly = pattern == null && t.Runway != null && lineUp && !beamOn && !danger;
+            heightShown = roughly && height >= 0f ? Guidance.Steady(heightShown, height, join.Closing) : -1f;
+            if (heightShown >= 0f) height = heightShown;
             Now.Height = height;
             ShowAltitude(height < 0f || !(near || danger) ? "" : (danger ? warn : "<color=#" + ColorUtility.ToHtmlStringRGB(style.color) + ">") + "TGT " + UnitConverter.AltitudeReading(ground + height) + "</color>");
 
@@ -507,6 +566,12 @@ namespace ShortFinal
             // Only while there is a slope to come down.
             bool descend = pattern == null ? !lineUp && !flat && !over : pattern.Leg == Leg.Final || (pattern.OnPattern && pattern.Descending);
             sinkRef.text = !near || !descend ? "" : "TGT " + UnitConverter.ClimbRateReading(-sink);
+
+            if (autoland)
+            {
+                speedRef.text = sinkRef.text = ""; // it has figures of its own
+                ShowAltitude("");
+            }
 
             info.color = speedRef.color = sinkRef.color = altitudeRef.color = style.color;
         }
@@ -557,8 +622,9 @@ namespace ShortFinal
             public float Glide, Level, Turn; // degrees, height before the glide path, where the turn onto final ends or 0
             public bool Pattern;             // NO Map Overhaul's, with heights of its own
             // What the display asks for at the moment: degrees off the nose, m/s, and height above touchdown, less than 0 on the glide path.
-            public float Marker, Speed, Height, Scale, Along, Right, Above;
+            public float Marker, Speed, Height, Scale, Slope, Along, Right, Above; // Slope: the glide slope diamond, NaN while it is off
             public bool Final;
+            public bool Steering; // no ILS yet: the marker or the band leads
         }
         internal static readonly Approach Now = new Approach();
 
@@ -574,7 +640,7 @@ namespace ShortFinal
 
         // Centreline scale under the nose, glide slope scale beside the altitude.
         // Both diamonds show where the path is: fly toward them.
-        private static void DrawScales(float lateral, float vertical, int flare = 0, bool down = false)
+        private static void DrawScales(float lateral, float vertical, bool slope = true, int flare = 0, bool down = false)
         {
             float half = unit * 0.36f, tick = textHeight * 0.35f;
             // Below the pitch ladder, and in the gap between the ladder and the altitude readouts.
@@ -584,10 +650,10 @@ namespace ShortFinal
             {
                 if (i == 0) continue;
                 Dot(across + Vector3.right * (half * 0.5f * i), dotSize * 0.4f);
-                if (flare < 2) Dot(side + Vector3.up * (half * 0.5f * i), dotSize * 0.4f);
+                if (slope && flare < 2) Dot(side + Vector3.up * (half * 0.5f * i), dotSize * 0.4f);
             }
             Diamond(across + Vector3.right * (half * lateral));
-            if (flare == 2 && down) return; // on the wheels, nothing left to show
+            if (!slope || flare == 2 && down) return; // too early, or on the wheels and nothing left to show
             Line(side - Vector3.right * tick, side + Vector3.right * tick);
             if (flare > 0)
             {
@@ -616,6 +682,39 @@ namespace ShortFinal
             Vector3 tip = new Vector3(x, centre.y + side * (halfHeight + size * 0.3f), 0f);
             Line(tip, tip + new Vector3(-size, side * size, 0f));
             Line(tip, tip + new Vector3(size, side * size, 0f));
+        }
+
+        // The headings that will do, as a flat bracket over the compass tape. Further round than the tape shows it is an arrow at that edge.
+        private static void DrawBand(PhysicalHUDRoot hud, float turn, float strength)
+        {
+            MeshRenderer tape = hud.HUDCenterController.CompassTapeRenderer;
+            MeshRenderer index = IndexField.GetValue(hud.HUDCenterController) as MeshRenderer;
+            if (tape == null) return;
+            Bounds b = tape.localBounds;
+            Vector3 centre = Local(tape.transform.TransformPoint(b.center));
+            float halfWidth = Mathf.Abs(Local(tape.transform.TransformPoint(b.center + Vector3.right * b.extents.x)).x - centre.x);
+            float halfHeight = Mathf.Abs(Local(tape.transform.TransformPoint(b.center + Vector3.up * b.extents.y)).y - centre.y);
+            float side = index != null && Local(index.transform.position).y > centre.y ? -1f : 1f; // as the marker
+
+            float size = textHeight * 0.45f, y = centre.y + side * (halfHeight + size * 0.8f), degree = halfWidth / 45f;
+            float from = Mathf.Max(-45f, turn - Band.Wide), to = Mathf.Min(45f, turn + Band.Wide);
+            fade = Mathf.Lerp(Faintest, 1f, strength);
+            if (to - from < 4f)
+            {
+                float way = Mathf.Sign(turn), x = centre.x + way * halfWidth;
+                Vector3 tip = new Vector3(x, y, 0f);
+                Line(tip - new Vector3(way * size * 2.5f, 0f, 0f), tip, 1.6f);
+                Line(tip, tip + new Vector3(-way * size * 0.8f, size * 0.7f, 0f), 1.6f);
+                Line(tip, tip + new Vector3(-way * size * 0.8f, -size * 0.7f, 0f), 1.6f);
+            }
+            else
+            {
+                Vector3 left = new Vector3(centre.x + from * degree, y, 0f), right = new Vector3(centre.x + to * degree, y, 0f), end = new Vector3(0f, -side * size * 0.7f, 0f);
+                Line(left, right, 1.6f);
+                if (turn - Band.Wide >= -45f) Line(left, left + end, 1.6f);
+                if (turn + Band.Wide <= 45f) Line(right, right + end, 1.6f);
+            }
+            fade = 1f;
         }
 
         // The game has no pad guidance, so draw a matching outline and glide path.
@@ -669,18 +768,18 @@ namespace ShortFinal
             return root.transform.InverseTransformPoint(world);
         }
 
-        private static void Line(Vector3 a, Vector3 b)
+        private static void Line(Vector3 a, Vector3 b, float thick = 1f)
         {
             Vector3 d = b - a;
-            Place(Next(lines, ref linesUsed, lineSource), (a + b) * 0.5f, Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg, d.magnitude, thickness);
+            Place(Next(lines, ref linesUsed, lineSource), (a + b) * 0.5f, Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg, d.magnitude, thickness * thick);
         }
 
         private static void Diamond(Vector3 at)
         {
-            // Bigger than anything else on the scales and in the amber of the game's brake symbol: this is what to fly toward.
-            Back(at, 0.86f);
+            // About twice as wide as the dots, as on real instruments, in the amber of the game's brake symbol: this is what to fly toward.
+            Back(at, 0.5f);
             MeshRenderer m = Next(lines, ref linesUsed, lineSource);
-            Place(m, at, 45f, textHeight * 0.62f, textHeight * 0.62f);
+            Place(m, at, 45f, textHeight * 0.36f, textHeight * 0.36f);
             HUDMeshRendererHelper.SetColor(m, amber);
         }
 
@@ -742,7 +841,7 @@ namespace ShortFinal
             m.transform.localPosition = at;
             m.transform.localRotation = Quaternion.Euler(0f, 0f, degrees);
             m.transform.localScale = new Vector3(width, height, 1f);
-            HUDMeshRendererHelper.SetColor(m, style.color);
+            HUDMeshRendererHelper.SetColor(m, style.color * fade);
         }
 
         private static MeshRenderer Next(List<MeshRenderer> pool, ref int used, MeshRenderer source)

@@ -7,6 +7,13 @@ namespace ShortFinal
     // right = metres right of the centreline as seen by a pilot on approach.
     public static class Guidance
     {
+        // A height to hold, metres: it only changes when the one wanted has come up by more than 20 or gone down by more than 45.
+        // shown: less than 0 for none yet. last: closing in on the centreline, where any height too many is still there on the glide path.
+        public static float Steady(float shown, float wanted, bool last)
+        {
+            return shown < 0f || wanted > shown + 20f || wanted < shown - (last ? 5f : 45f) ? wanted : shown;
+        }
+
         public static float Wrap360(float deg)
         {
             deg %= 360f;
@@ -51,6 +58,32 @@ namespace ShortFinal
             return (float)Math.Sqrt(dx * dx + dy * dy);
         }
 
+        // Where on the map pointing means this end of a runway: out along its final approach from the
+        // threshold, and on over its half of the strip, or all of it (whole).
+        public static void Corridor(float startX, float startY, float endX, float endY, float length, bool whole,
+            out float fromX, out float fromY, out float toX, out float toY)
+        {
+            float dx = endX - startX, dy = endY - startY, strip = (float)Math.Sqrt(dx * dx + dy * dy);
+            float back = strip > 0f ? length / strip : 0f, on = whole ? 1f : 0.5f;
+            fromX = startX - dx * back;
+            fromY = startY - dy * back;
+            toX = startX + dx * on;
+            toY = startY + dy * on;
+        }
+
+        // Which of the ways in the map cursor means, or -1. over: how far outside each one's area the cursor
+        // is, negative inside it. near: how far from its line; of two as near the first, so list the best first.
+        // held: the one shown until now, or -1. It stays until another is clearly nearer (margin), also a
+        // little way outside its area (slack).
+        public static int Pointed(float[] over, float[] near, int count, int held, float slack, float margin, float tie)
+        {
+            int best = -1;
+            for (int i = 0; i < count; i++)
+                if (over[i] < 0f && (best < 0 || near[i] < near[best] - tie)) best = i;
+            if (held >= 0 && held < count && over[held] < slack && (best < 0 || near[held] - near[best] < margin)) return held;
+            return best;
+        }
+
         // Sink rate to fly this high above the touchdown point: down the path, then easing off over the runway.
         // At a heavy transport's landing speed the path alone comes down hard enough to break its gear.
         // The ease is a straight line over the last few seconds' worth of height, so the pull is gentle and not all at the start.
@@ -82,7 +115,8 @@ namespace ShortFinal
         // Where to put the flare diamond, -1 to 1: up when sinking too fast, so up means pull.
         public static float FlareNeedle(float path, float height, float sink, float soft = SoftSink, float ease = FlareTime)
         {
-            return Math.Max(-1f, Math.Min(1f, (sink - FlareSink(path, height, soft, ease)) / Math.Max(1f, path * 0.5f)));
+            // Nobody is on the figure all the way: wide enough that somebody a second behind it still sees the diamond near the middle.
+            return Math.Max(-1f, Math.Min(1f, (sink - FlareSink(path, height, soft, ease)) / Math.Max(2f, path * 0.8f)));
         }
 
         public static float PathHeight(float along, float glideDeg)
@@ -98,27 +132,12 @@ namespace ShortFinal
             return along < 300f || Math.Abs(right) > along * 0.7f;
         }
 
-        // How far ahead to aim at the centreline: the one figure behind the heading marker, the centreline scale and the lead
-        // circle, so that they cannot tell different things. Some seconds, more further out and for wide turns.
+        // How far ahead to aim at the centreline, for the heading marker and the lead circle. Some seconds, more further out and for wide turns.
         public static float SteerLead(float along, float speed, float radius, float seconds = 5f)
         {
             along = Math.Max(0f, along);
             // Nor closer than is steady, which is less for a helicopter that comes in at a run.
             return Math.Max(Math.Min(300f, 40f + speed * 6f), Math.Max(speed * seconds, Math.Max(along * 0.2f, Math.Min(Math.Min(radius * 0.45f, speed * 12f), 300f + along * 0.3f))));
-        }
-
-        // Degrees we will have turned a moment from now, banked like this. The marker and the scale go by that: shown only what
-        // has already happened, a pilot coming out of a hard turn is always late and weaves about the centreline.
-        public static float Coming(float bank, float speed)
-        {
-            double rate = 9.81 * Math.Tan(Math.Max(-75f, Math.Min(75f, bank)) * Math.PI / 180.0) / Math.Max(20f, speed) * 180.0 / Math.PI;
-            return Turned((float)rate, speed);
-        }
-
-        // The same from degrees a second.
-        public static float Turned(float rate, float speed)
-        {
-            return rate * 0.8f * Math.Max(0f, Math.Min(1f, (speed - 20f) / 20f)); // not in a hover, where banking is sliding
         }
 
         // Way to go to get onto the centreline, relative to it.
@@ -127,10 +146,25 @@ namespace ShortFinal
             return -(float)Math.Max(-45.0, Math.Min(45.0, Math.Atan2(right, lead) * 180.0 / Math.PI));
         }
 
-        // Metres right of the centreline that going on like this leads to: nought exactly when the marker is centred.
-        public static float Leads(float right, float track, float lead)
+        // The centreline diamond, -1 to 1: where the centreline is, and nothing about where we are heading, as on any ILS. Wide
+        // enough to be calm close in. At the edge about where the marker comes back to line up again.
+        public static float Localizer(float right, float along)
         {
-            return right + lead * (float)Math.Tan(Math.Max(-60f, Math.Min(60f, track)) * Math.PI / 180.0);
+            return -Needle(right, along, 5f, 40f);
+        }
+
+        // The glide slope diamond, -1 to 1: where the glide path is, up when we are below it, and never anything else. A real one is
+        // at its stop at 0.7 degrees, which at the speed of a jet is a lot to ask of a pilot with no autopilot. Close in it keeps
+        // to metres, or the last few hundred of them would throw it about.
+        public static float GlideSlope(float above, float along, float glideDeg, bool pad = false)
+        {
+            return -Needle(above - PathHeight(along, glideDeg), along, 2.5f, pad ? 15f : 30f);
+        }
+
+        // Near enough for that diamond to have come off its stop.
+        public static bool Alive(float right, float along)
+        {
+            return along > 0f && Math.Abs(Localizer(right, along)) < 1f;
         }
 
         // Touchdown speed for the current weight, by the same rules as the game's AI pilots.

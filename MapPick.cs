@@ -4,7 +4,7 @@ using UnityEngine.EventSystems;
 
 namespace ShortFinal
 {
-    // Clicking a runway end, pad or ship on the full-size map to land there.
+    // Pointing at an airfield, runway, pad or ship on the full-size map shows the approach to it, and a click takes that one.
     // Off while linked with NO Map Overhaul, whose Runway tool does the same.
     internal static class MapPick
     {
@@ -15,13 +15,22 @@ namespace ShortFinal
             public bool Suitable;
         }
 
-        private const float Reach = 12f; // screen-size units from the cursor
+        // What counts as pointing at a runway: its strip and the last 5 km of its final approach; at a pad: a circle round it.
+        // The widths are screen-size units (pixels at 1080p) either side, the same at any zoom, and more for a gamepad's
+        // crosshair than for the mouse. Where several are within reach, the line the cursor is nearest to is meant.
+        private const float Corridor = 5000f;  // metres
+        private const float Reach = 32f, PadReach = 52f, Circle = 44f, PadCircle = 64f; // mouse, gamepad; then the same for landing pads
+        private const float Close = 6f, Favour = 14f;
+        private const float Margin = 8f, Slack = 6f; // how much nearer another must be to take over from the one shown, and how far that one reaches
+        private const float Slip = 12f, Hold = 0.8f; // pixels and seconds that are still a click, and no dragging of the map
 
         internal static readonly List<Choice> Choices = new List<Choice>();
         internal static Choice Hover;
         internal static bool On { get; private set; }
 
         private static float refreshed;
+        private static Target shown;     // what was shown in the last frame
+        private static float[] over = new float[0], near = new float[0];
         private static Vector3 pressedAt;
         private static float pressedTime;
         private static bool taken; // another mod's panel or tool had the mouse in the last frame
@@ -31,6 +40,7 @@ namespace ShortFinal
         {
             DynamicMap map = SceneSingleton<DynamicMap>.i;
             bool on = plane != null && map != null && map.mapImage != null && DynamicMap.mapMaximized && Selector.ClickOnMap.Value && !MapLink.PicksRunways;
+            shown = Hover != null ? Hover.Target : null;
             Hover = null;
             if (!on)
             {
@@ -49,22 +59,36 @@ namespace ShortFinal
             if (!free || !map.TryGetCursorCoordinates(out cursor)) return;
             UnitMapIcon icon = IconUnderCursor();
             // Zoomed out, an airfield's own buildings cover its runways.
-            bool clear = icon == null || (icon.unit is Building && icon.unit.NetworkHQ == plane.NetworkHQ);
-            Hover = clear ? Nearest(map, cursor) : OnShip(icon.unit);
+            // And our own things standing about there leave them to be clicked too, right on them.
+            bool ours = icon != null && icon.unit != null && icon.unit.NetworkHQ == plane.NetworkHQ;
+            Hover = icon == null || (ours && icon.unit is Building) ? Nearest(map, cursor, false) : OnShip(icon.unit);
+            if (Hover == null && ours) Hover = Nearest(map, cursor, true);
 
-            // The same button drags the map, so only a press and release on the spot counts.
+            // A gamepad's button takes what is shown as soon as it goes down.
+            if (free && Hover != null && PadLink.Pressed)
+            {
+                Take(Hover);
+                return;
+            }
+
+            // The mouse button also drags the map, so only a press and release on the spot counts.
             if (Input.GetMouseButtonDown(0) && !was)
             {
                 pressedAt = Input.mousePosition;
                 pressedTime = Time.unscaledTime;
             }
-            if (Hover == null || !Input.GetMouseButtonUp(0) || Time.unscaledTime - pressedTime > 0.5f
-                || (Input.mousePosition - pressedAt).sqrMagnitude > 36f) return;
-            Target t = Hover.Target;
-            Selector.Select(Hover.Field, x => x.Runway == t.Runway && x.Reverse == t.Reverse && x.Pad == t.Pad);
+            if (Hover == null || !Input.GetMouseButtonUp(0) || Time.unscaledTime - pressedTime > Hold
+                || (Input.mousePosition - pressedAt).sqrMagnitude > Slip * Slip) return;
+            Take(Hover);
         }
 
-        // Best first within each field, as F6 has them. Pads only for aircraft that can use them.
+        private static void Take(Choice c)
+        {
+            Target t = c.Target;
+            Selector.Select(c.Field, x => x.Runway == t.Runway && x.Reverse == t.Reverse && x.Pad == t.Pad);
+        }
+
+        // Best first within each field, as F6 has them.
         private static void Refresh(Aircraft plane)
         {
             refreshed = Time.unscaledTime;
@@ -74,7 +98,6 @@ namespace ShortFinal
             foreach (Airbase a in Selector.Fields())
                 foreach (Target t in Selector.TargetsFor(a, plane.transform.position))
                 {
-                    if (t.Runway == null && !p.verticalLanding) continue;
                     Choice c = new Choice();
                     c.Field = a;
                     c.Target = t;
@@ -88,7 +111,7 @@ namespace ShortFinal
         {
             if (EventSystem.current == null) return null;
             PointerEventData pointer = new PointerEventData(EventSystem.current);
-            pointer.position = Input.mousePosition;
+            pointer.position = PadLink.Pointer; // the mouse, or a gamepad's crosshair
             hits.Clear();
             EventSystem.current.RaycastAll(pointer, hits);
             foreach (RaycastResult hit in hits)
@@ -110,37 +133,68 @@ namespace ShortFinal
             return null;
         }
 
-        private static Choice Nearest(DynamicMap map, GlobalPosition cursor)
+        // How far out along the final approach pointing still means that runway, on the map as drawn.
+        internal static float CorridorLength(float scale, float unit) { return Mathf.Max(Corridor * scale, 70f * unit); }
+
+        // The way in that the cursor means, out of those it is close enough to. onIt: only right on a strip
+        // or pad, not out along the approach, for where one of our own things has the click too.
+        private static Choice Nearest(DynamicMap map, GlobalPosition cursor, bool onIt)
         {
-            float scale = map.mapDisplayFactor, unit = MapMark.Unit(map), best = Reach * unit;
+            float scale = map.mapDisplayFactor, unit = MapMark.Unit(map);
+            bool helicopter = Selector.Plane != null && Selector.Helicopter(Selector.Plane), pad = PadLink.Aiming;
+            float reach = (onIt ? Close : pad ? PadReach : Reach) * unit, round = (onIt ? Close : pad ? PadCircle : Circle) * unit;
             Vector3 world = cursor.AsVector3();
             Vector2 at = new Vector2(world.x, world.z) * scale;
-            Choice found = null;
-            foreach (Choice c in Choices)
+            if (over.Length < Choices.Count)
             {
-                if (!c.Target.Alive) continue;
-                float far;
-                if (c.Target.Runway != null)
-                {
-                    // Each half of the strip belongs to the end you would land over. Too small to tell apart, the first and best wins.
-                    Vector2 start, end;
-                    Ends(c.Target, scale, out start, out end);
-                    Vector2 to = (end - start).magnitude < 30f * unit ? end : (start + end) * 0.5f;
-                    far = Guidance.ToLine(at.x, at.y, start.x, start.y, to.x, to.y);
-                }
-                else far = (MapMark.OnMap(c.Target.Pad.point.position, scale) - at).magnitude;
-                if (far >= best - 0.01f * unit) continue;
-                best = far;
-                found = c;
+                over = new float[Choices.Count];
+                near = new float[Choices.Count];
             }
-            return found;
+            int held = -1;
+            for (int i = 0; i < Choices.Count; i++)
+            {
+                Target t = Choices[i].Target;
+                over[i] = near[i] = float.MaxValue;
+                if (!t.Alive) continue;
+                if (!onIt && shown != null && shown.Runway == t.Runway && shown.Reverse == t.Reverse && shown.Pad == t.Pad) held = i;
+                if (t.Runway != null)
+                {
+                    Vector2 start, end;
+                    Ends(t, scale, unit, out start, out end);
+                    // A strip too small on screen to tell its ends apart is all of it both ways, so the best end wins there.
+                    bool whole = !t.Runway.Reversable || (end - start).magnitude < 40f * unit;
+                    float ax, ay, bx, by;
+                    Guidance.Corridor(start.x, start.y, end.x, end.y, onIt ? 0f : CorridorLength(scale, unit), whole, out ax, out ay, out bx, out by);
+                    near[i] = Guidance.ToLine(at.x, at.y, ax, ay, bx, by);
+                    over[i] = near[i] - HalfWidth(t, scale, unit) - reach;
+                }
+                else
+                {
+                    // No approach of its own: it is drawn from wherever you are, so only the pad itself counts.
+                    near[i] = Mathf.Max(0f, (MapMark.OnMap(t.Pad.point.position, scale) - at).magnitude - HalfSize(t, scale, unit));
+                    over[i] = near[i] - round;
+                    // Pads lie beside runways and are small, and are what a helicopter is after.
+                    if (helicopter) near[i] -= Favour * unit;
+                }
+            }
+            int found = Guidance.Pointed(over, near, Choices.Count, held, Slack * unit, Margin * unit, 0.5f * unit);
+            return found < 0 ? null : Choices[found];
         }
 
-        internal static void Ends(Target t, float scale, out Vector2 start, out Vector2 end)
+        // As drawn: never too small to see.
+        internal static float HalfWidth(Target t, float scale, float unit) { return Mathf.Max(t.Runway.GetWidth() * scale * 0.5f, 4f * unit); }
+        internal static float HalfSize(Target t, float scale, float unit) { return Mathf.Max(t.Pad.size * 0.5f * scale, 5f * unit); }
+
+        internal static void Ends(Target t, float scale, float unit, out Vector2 start, out Vector2 end)
         {
             Airbase.Runway.RunwayUsage use = new Airbase.Runway.RunwayUsage(t.Runway, t.Reverse);
             start = MapMark.OnMap(use.GetStart().position, scale);
             end = MapMark.OnMap(use.GetEnd().position, scale);
+            float longer = 30f * unit / Mathf.Max(0.001f * unit, (end - start).magnitude);
+            if (longer <= 1f) return;
+            Vector2 middle = (start + end) * 0.5f, half = (end - start) * (0.5f * longer);
+            start = middle - half;
+            end = middle + half;
         }
     }
 }

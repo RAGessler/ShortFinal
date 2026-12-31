@@ -198,7 +198,7 @@ namespace ShortFinal
         private static readonly float[] Glides = { 3f, 3.434f, 4f, 4.5f };
         private static readonly float[] Softs = { 1f, 1.5f, 2f, 4.5f };
         private static readonly float[] Harms = { 0.4f, 0.45f, 0.55f, 0.65f };   // share of what breaks the gear
-        private static readonly float[] Eases = { 3.5f, 2.5f, 2.2f, 1.8f };
+        private static readonly float[] Eases = { 4.3f, 3.3f, 3f, 2.6f };
         private static readonly float[] Aims = { 6f, 5f, 5f, 4f };
         private static readonly float[] Clears = { 200f, 150f, 100f, 70f };
 
@@ -311,6 +311,14 @@ namespace ShortFinal
             return Math.Max(400f, Math.Max(kind == 0 && !hovers && style != ApproachStyle.Combat ? Math.Min(floor, 4000f) : 0f, radius));
         }
 
+        // The same as it is, without anything to spare.
+        public float Tight(float speed)
+        {
+            speed = Math.Max(Wing, speed);
+            double g = Pull(speed);
+            return Math.Max(300f, (float)(speed * speed / (Gravity * Math.Sqrt(g * g - 1.0))));
+        }
+
         // Degrees a second round that turn.
         public float Rate(float speed)
         {
@@ -361,8 +369,9 @@ namespace ShortFinal
         public void Reset() { chosen = false; }
 
         // final: on the centreline or closing in on it, along metres from touchdown. ahead: metres to the turn onto final otherwise,
-        // 0 or less in it or without one. slope: of the glide path, metres down per metre flown.
-        public float Next(Handling with, bool final, float along, float ahead, float outAt, float slope)
+        // 0 or less in it or without one. slope: of the glide path, metres down per metre flown. turning: not on the ILS yet, so the speed
+        // for the turn still holds, unless slowing down cannot wait.
+        public float Next(Handling with, bool final, float along, float ahead, float outAt, float slope, bool turning = false)
         {
             if (final) ahead = along - outAt;
             // Another aircraft, style or load, or sent round again. Burning fuel is none of those.
@@ -376,33 +385,130 @@ namespace ShortFinal
             caught = final;
             if (ahead <= with.SlowBy) rushing = false;
             float speed = rushing ? with.Cruise : with.TurnSpeed;
-            if (final) speed = Math.Min(speed, with.Arrive(Math.Max(0f, along), slope));
+            if (final)
+            {
+                float arrive = with.Arrive(Math.Max(0f, along), slope);
+                if (!turning || arrive < with.TurnSpeed * 0.95f) speed = Math.Min(speed, arrive);
+            }
             return shown = Math.Min(shown, speed);
         }
     }
 
-    // The heading marker: a heading to follow, not one to snatch at. It sweeps round no faster than this aircraft is to be
-    // turned, and stays within a few seconds of turning from the nose, so keeping up with it is a turn of the g planned.
+    // The heading marker: a heading to turn to and hold, as a controller would give it. It stands still on the compass until the way
+    // in really asks for another one. How hard to turn to it is up to the pilot.
     public sealed class Marker
     {
-        private float offset, held;
+        private float asked, shown, held;
         private bool set;
 
-        public void Reset() { set = false; }
+        public const float Hold = 5f;   // degrees the way in may change by before it says so
+        private const float Slide = 40f; // degrees a second to go over to another heading, so that the eye can follow
 
-        // turn: degrees from the way we move now to the way to go. moved: degrees turned since the last time. rate: degrees a second.
-        public float Next(float turn, float moved, float rate, float seconds)
+        public void Reset() { set = false; }
+        public float Asked { get { return asked; } }
+        public float Turn { get { return held; } } // the same as Next, however far round
+
+        // want: compass heading the way in asks for now. way: the one we go by, the nose and what the wind makes of it.
+        // side: which way round to it, when that matters, see Join.Side.
+        // Returns the degrees from there to the marker.
+        public float Next(float want, float way, float seconds, float hold = Hold, int side = 0)
         {
-            rate = Math.Max(4f, rate * 1.3f);
-            float most = Math.Max(10f, Math.Min(45f, rate * 3.5f));
-            held = set ? Guidance.HoldSide(turn, held) : turn;
-            float want = Math.Max(-most, Math.Min(most, held));
-            if (!set) offset = Math.Max(-10f, Math.Min(10f, want));
+            if (!set || Math.Abs(Guidance.Turn(asked, want)) > hold)
+            {
+                asked = Guidance.Wrap360(want);
+                if (!set) shown = asked;
+                set = true;
+                held = Guidance.HoldSide(Guidance.Turn(way, asked), held);
+            }
+            float step = Math.Max(0f, seconds) * Slide;
+            shown = Guidance.Wrap360(shown + Math.Max(-step, Math.Min(step, Guidance.Turn(shown, asked))));
+            held = Guidance.HoldSide(Guidance.Turn(way, shown), held);
+            if (side != 0)
+            {
+                float round = Guidance.Wrap360(side * Guidance.Turn(way, shown));
+                held = side * (round > 345f ? round - 360f : round); // a little too far is no reason to go round again
+            }
+            return Math.Max(-45f, Math.Min(45f, held));
+        }
+    }
+
+    // Whether there is something to do: not any more once it has been followed, and again when that has clearly not been so for a while.
+    public sealed class Quiet
+    {
+        public const float Settled = 2f, Strayed = 3f; // seconds
+        public bool Asking = true;
+        private float clock;
+
+        public void Set(bool asking)
+        {
+            Asking = asking;
+            clock = 0f;
+        }
+
+        // fine: near enough. off: clearly not, which leaves something in between for a wobble.
+        public void Next(bool fine, bool off, float seconds)
+        {
+            clock = (Asking ? fine : off) ? clock + Math.Max(0f, seconds) : 0f;
+            if (clock >= (Asking ? Settled : Strayed)) Set(!Asking);
+        }
+    }
+
+    // The way to fly until the ILS takes over: roughly there, anywhere within the band will do. It is there all the way, and stands
+    // still on the compass once we are in it, until the next turn.
+    public sealed class Band
+    {
+        public const float Wide = 15f; // degrees to either side of the middle
+        public const float Far = Wide + Marker.Hold; // the middle may be that much behind, see Marker
+        private const float Another = 10f; // a change of the way in by this much at once is the next turn
+        private const float Jump = 45f;    // further than this it is not worth watching it slide over
+        private readonly Marker marker = new Marker();
+        private readonly Quiet quiet = new Quiet();
+        private float last;
+        private bool set;
+
+        public float Turn;  // degrees to the middle of the band, however far round
+        public float Fade;  // 1 when it shows, 0 when it doesn't, in between as it comes up
+        public bool Shown { get; private set; }
+        public bool Asking { get { return quiet.Asking; } } // for a turn, or it is being followed already
+        public float Asked { get { return marker.Asked; } } // the heading in the middle of it
+
+        public void Reset()
+        {
+            marker.Reset();
+            quiet.Set(true);
+            set = Shown = false;
+            Fade = 0f;
+        }
+
+        // Even if we are nearly there: it was corrected, and is not to be missed.
+        public void Again() { quiet.Set(true); }
+
+        // The ILS shows the way.
+        public void Rest(float want)
+        {
+            quiet.Set(false);
+            last = want;
             set = true;
-            offset -= moved; // it stands still over the ground while we turn towards it
-            float step = Math.Max(0f, seconds) * rate;
-            offset += Math.Max(-step, Math.Min(step, want - offset));
-            return offset = Math.Max(-45f, Math.Min(45f, offset));
+            Shown = false;
+            Fade = 0f;
+        }
+
+        // want, way, side: as for Marker. near: at the place it points to, where the way there swings round and means nothing.
+        public void Next(float want, float way, float seconds, int side, bool near)
+        {
+            float off = Math.Abs(Guidance.Turn(way, want));
+            if (!Shown) marker.Reset(); // it comes up with the way as it is now
+            if (!set || Math.Abs(Guidance.Turn(last, want)) > Another && off > Wide) quiet.Set(true);
+            float behind = Math.Abs(Guidance.Turn(marker.Asked, want));
+            if (quiet.Asking && behind > Marker.Hold && (side != 0 || behind > Jump)) marker.Reset();
+            // While we are in it a small change of the way in is no reason to move it: we would only be chasing it.
+            bool still = Shown && !quiet.Asking && (near || behind <= Wide);
+            set = Shown = true;
+            last = want;
+            marker.Next(still ? marker.Asked : want, way, seconds, Marker.Hold, side);
+            Turn = marker.Turn;
+            quiet.Next(Math.Abs(Turn) <= Wide, !near && (off > Far || side != 0 && Math.Abs(Turn) > Far), seconds);
+            Fade = Math.Min(1f, Fade + seconds * 4f);
         }
     }
 }

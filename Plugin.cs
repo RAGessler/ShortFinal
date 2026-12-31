@@ -21,7 +21,7 @@ namespace ShortFinal
     public class Plugin : BaseUnityPlugin
     {
         public const string Id = "ragessler.shortfinal";
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
 
         private void Awake()
         {
@@ -39,7 +39,7 @@ namespace ShortFinal
             Selector.ShowOnMap = Config.Bind("Display", "ShowOnMap", true, "Mark the selected runway or pad and its approach direction on the full-size map.");
             Selector.ShowOnMinimap = Config.Bind("Display", "ShowOnMinimap", true, "The same on the minimap, without the text.");
             Selector.MapPanel = Config.Bind("Display", "MapPanel", true, "Add a LAND page to the buttons beside the full-size map: airfield, runways and pads to choose from, a landing checklist and the approach from the side. Uses one of the free buttons. With Tactical Map MFD installed see its section too. Takes effect after a restart.");
-            Selector.ClickOnMap = Config.Bind("Display", "ClickOnMap", true, "Outline friendly runways and pads on the full-size map and click one to land there. NO Map Overhaul's Runway tool does this instead when linked.");
+            Selector.ClickOnMap = Config.Bind("Display", "ClickOnMap", true, "Point at a friendly airfield, runway or pad on the full-size map to see the approach to it, and click to land there. NO Map Overhaul's Runway tool does this instead when linked.");
             Selector.LinkMap = Config.Bind("NO Map Overhaul", "Link", true, "With NO Map Overhaul installed: share one target runway, use its map drawings and runway label, and guide round its traffic pattern. Takes effect after a restart.");
             Selector.HideLines = Config.Bind("NO Map Overhaul", "HidePatternLines", false, "Hide the lines NO Map Overhaul draws in the cockpit view between its approach and turn points. The points, their labels and the map stay. Needs Link.");
 
@@ -47,6 +47,8 @@ namespace ShortFinal
 
             Selector.ReplaceDisplay = Config.Bind("Tactical Map MFD", "ReplaceItsLandingDisplay", true, "Never show Tactical Map MFD's own landing display, so that this mod's is the only one. Off: it shows while this mod is not guiding you anywhere. Either way it stays with the classic HUD, where this mod has no display. Needs Link.");
             Selector.ReplacePanel = Config.Bind("Tactical Map MFD", "ReplaceItsNavPanel", true, "Put this mod's landing page in the place of Tactical Map MFD's NAV panel. Off: its NAV panel stays, with two buttons for this mod on it. Needs Link and MapPanel. Takes effect after a restart.");
+
+            Selector.LinkAutoland = Config.Bind("Autoland", "Link", true, "With Autoland installed: show on the landing display what it is doing, always have the same runway in both, and an AUTOLAND button on the landing page. Off: Autoland still goes where this mod guides to, by its own setting. Takes effect after a restart.");
 
             Harmony harmony = new Harmony(Id);
             try
@@ -118,7 +120,7 @@ namespace ShortFinal
         internal static ConfigEntry<KeyCode> NextField, NextEnd, Off;
         internal static ConfigEntry<float> PadAngle, FixDistance;
         internal static ConfigEntry<ApproachStyle> Style;
-        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, LinkTactical, ReplaceDisplay, ReplacePanel, MapPanel, HideLines, ClickOnMap, ShowLead, GearVoice;
+        internal static ConfigEntry<bool> Terrain, ScalesFollowView, ShowOnMap, ShowOnMinimap, LinkMap, LinkTactical, ReplaceDisplay, ReplacePanel, MapPanel, HideLines, LinkAutoland, ClickOnMap, ShowLead, GearVoice;
 
         internal static Aircraft Plane;
         internal static Airbase Field;
@@ -193,6 +195,7 @@ namespace ShortFinal
                 Forget();
             }
             MapLink.Update();
+            AutolandLink.Update();
             Ground.Work();
             if (Plane == null || ReferenceEquals(Field, null)) return;
 
@@ -348,8 +351,7 @@ namespace ShortFinal
                 + (mode != null && !mode.IsPhysical3D ? " (needs the 3D HUD)" : ""));
         }
 
-        // Every friendly field with anything to land on. The game's own takeoff-length
-        // and VTOL filters are deliberately not applied.
+        // Every friendly field with anything this aircraft can land on. The game's own takeoff-length filter is deliberately not applied.
         internal static void SelectField(int step)
         {
             if (Plane.NetworkHQ == null) { Say("No faction, no airfields"); return; }
@@ -385,6 +387,7 @@ namespace ShortFinal
         }
 
         // Runways first, the direction needing the least turning to line up first, then pads. For helicopters pads come first.
+        // Whoever cannot land vertically is offered no pads, and so no helibases either.
         internal static List<Target> TargetsFor(Airbase a, Vector3 here)
         {
             List<Target> list = new List<Target>();
@@ -392,12 +395,12 @@ namespace ShortFinal
                 foreach (Airbase.Runway r in a.runways)
                 {
                     if (r == null || r.Start == null || r.End == null) continue;
-                    if (a.AttachedAirbase && !r.Landing) continue; // ski jumps and other lanes that ships have only for taking off
+                    if (!r.Landing) continue; // ski jumps on ships, and strips such as those of some heliports: only for taking off
                     list.Add(RunwayTarget(r, false));
                     if (r.Reversable) list.Add(RunwayTarget(r, true));
                 }
             list.Sort((x, y) => LineUpCost(x, here).CompareTo(LineUpCost(y, here)));
-            if (a.verticalLandingPoints != null)
+            if (a.verticalLandingPoints != null && (Plane == null || Plane.GetAircraftParameters().verticalLanding))
             {
                 int n = 0, at = Plane != null && Helicopter(Plane) ? 0 : list.Count;
                 foreach (Airbase.VerticalLandingPoint p in a.verticalLandingPoints)

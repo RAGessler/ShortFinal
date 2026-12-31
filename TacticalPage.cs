@@ -37,7 +37,7 @@ namespace ShortFinal
         private static RectTransform panel;
         private static float top, across;
         private static TextMeshProUGUI field, state, info, scaleTop, scaleFar;
-        private static Key guide, manner, hills;
+        private static Key guide, manner, hills, auto;
         private static SideView view;
         private static readonly List<Key> rows = new List<Key>();
         private static readonly List<Target> offered = new List<Target>(); // everything the rows can show
@@ -107,9 +107,10 @@ namespace ShortFinal
             Text("SHORT FINAL", 14f, FontStyles.Bold, TextAlignmentOptions.Center, 0f, across, 22f, true);
             top -= 34f;
             field = Chooser("field", delegate { Selector.SelectField(-1); }, delegate { Selector.SelectField(1); });
-            guide = Button("guide", "laser", 0f, across, High, Toggle);
-            top -= High + Gap;
             float half = (across - Gap) * 0.5f;
+            guide = Button("guide", "laser", 0f, AutolandLink.There ? half : across, High, Toggle);
+            auto = AutolandLink.There ? Button("autoland", "laser", half + Gap, half, High, AutolandLink.Toggle) : null;
+            top -= High + Gap;
             manner = Button("style", "map_toggle", 0f, half, High, Selector.NextStyle);
             hills = Button("terrain", "map_toggle", half + Gap, half, High, delegate { Selector.Terrain.Value = !Selector.Terrain.Value; });
             top -= High + 10f;
@@ -270,6 +271,7 @@ namespace ShortFinal
             Aircraft plane = Selector.Plane;
             if (t != null && !t.Alive) t = null;
             Set(guide, t != null ? "GUIDANCE: ON" : "GUIDANCE: OFF", t != null);
+            if (auto != null) Set(auto, AutolandLink.Flying ? "AUTOLAND: ON" : "AUTOLAND: OFF", AutolandLink.Flying);
             Set(manner, "STYLE: " + Selector.Style.Value.ToString().ToUpperInvariant(), true);
             Set(hills, Selector.Terrain.Value ? "TERRAIN: ON" : "TERRAIN: OFF", Selector.Terrain.Value);
 
